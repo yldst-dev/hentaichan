@@ -1,0 +1,33 @@
+name: 버그 리포트
+description: 앱 사용 중 발생한 오류나 비정상 동작을 제보합니다.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 문제 설명
+      description: 발생한 현상을 간단명료하게 작성해 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 방법
+      placeholder: |
+        1. 탐색 화면에서 ...
+        2. ... 버튼을 탭
+        3. 오류 발생
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 기기 및 Android 버전
+      placeholder: "예: Galaxy Z Fold 6 / Android 15 / 앱 v1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: network
+    attributes:
+      label: 네트워크 우회 설정 및 추가 정보
+      placeholder: "DoH, SNI 분할, 프록시 설정 여부 등"
