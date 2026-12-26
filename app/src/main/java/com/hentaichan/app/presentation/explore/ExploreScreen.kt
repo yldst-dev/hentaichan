@@ -108,6 +108,7 @@ import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.SearchReturnContext
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
 import com.hentaichan.app.presentation.common.koreanLabel
+import com.hentaichan.app.presentation.common.languageDisplayLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -198,17 +199,26 @@ fun ExploreScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = suggestion.canonical,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                                 if (suggestion.koName.isNotBlank()) {
                                     Text(
                                         text = suggestion.koName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = suggestion.canonical,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Text(
+                                        text = suggestion.displayLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -464,8 +474,12 @@ private fun ExploreSearchHeader(
                     }
                 }
                 items(activeChips, key = { it.canonical }) { chip ->
+                    val label = uiState.localizedTagLabels[chip.canonical]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: chip.displayLabel
                     ThreeStateTagChip(
                         chip = chip,
+                        displayLabel = label,
                         onToggle = { onIntent(ExploreIntent.ToggleTagChip(chip.canonical)) },
                         onRemove = { onIntent(ExploreIntent.RemoveTagChip(chip.canonical)) },
                     )
@@ -644,6 +658,7 @@ private fun LanguageTagPill(
 @Composable
 private fun ThreeStateTagChip(
     chip: TagFilterChip,
+    displayLabel: String,
     onToggle: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -678,7 +693,7 @@ private fun ThreeStateTagChip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "$prefix ${chip.displayLabel}",
+                text = "$prefix $displayLabel",
                 style = MaterialTheme.typography.labelMedium,
                 color = contentColor,
                 textDecoration = if (isInclude) TextDecoration.None else TextDecoration.LineThrough,
@@ -871,14 +886,20 @@ private fun GalleryGridCard(
                     color = Color.Black.copy(alpha = 0.68f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp),
+                        .padding(8.dp)
+                        .height(24.dp),
                 ) {
-                    Text(
-                        text = "${gallery.fileCount}P",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
+                    Box(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "${gallery.fileCount}P",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 if (languageTag != null) {
@@ -887,14 +908,20 @@ private fun GalleryGridCard(
                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .height(24.dp),
                     ) {
-                        Text(
-                            text = languageTag.uppercase(Locale.ROOT),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = languageDisplayLabel(languageTag),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

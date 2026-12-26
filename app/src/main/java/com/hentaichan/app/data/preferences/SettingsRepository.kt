@@ -70,6 +70,7 @@ class SettingsRepository @Inject constructor(
 
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val ENABLED_MASTER_FILTERS = stringSetPreferencesKey("enabled_master_filters")
+        val TAG_SEED_VERSION = intPreferencesKey("tag_seed_version")
     }
 
     val bypassConfig: Flow<NetworkBypassConfig> = context.settingsDataStore.data.map { prefs ->
@@ -277,5 +278,13 @@ class SettingsRepository @Inject constructor(
                 emptySet()
             }
         }
+    }
+
+    suspend fun loadTagSeedVersion(): Int {
+        return context.settingsDataStore.data.first()[Keys.TAG_SEED_VERSION] ?: 0
+    }
+
+    suspend fun setTagSeedVersion(version: Int) {
+        context.settingsDataStore.edit { it[Keys.TAG_SEED_VERSION] = version }
     }
 }

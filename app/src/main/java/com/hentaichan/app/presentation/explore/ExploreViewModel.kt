@@ -52,6 +52,7 @@ data class ExploreUiState(
     val thumbServerUrl: String = ServerConfig.DEFAULT_THUMB_SERVER_URL,
     val overflowExcludeCount: Int = 0,
     val recentSearches: List<String> = emptyList(),
+    val localizedTagLabels: Map<String, String> = emptyMap(),
 )
 
 sealed interface ExploreIntent {
@@ -150,6 +151,13 @@ class ExploreViewModel @Inject constructor(
         viewModelScope.launch {
             searchSessionStore.queryState.collect { queryState ->
                 _uiState.update { it.copy(queryState = queryState) }
+                val canonicals = queryState.tagChips.map { it.canonical }
+                val localized = if (canonicals.isEmpty()) {
+                    emptyMap()
+                } else {
+                    galleryRepository.localizeTags(canonicals)
+                }
+                _uiState.update { it.copy(localizedTagLabels = localized) }
             }
         }
         viewModelScope.launch {

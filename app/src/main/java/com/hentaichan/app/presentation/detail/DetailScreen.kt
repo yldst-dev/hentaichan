@@ -104,6 +104,7 @@ import com.hentaichan.app.domain.model.Gallery
 import com.hentaichan.app.domain.model.GalleryDetail
 import com.hentaichan.app.domain.model.GalleryTag
 import com.hentaichan.app.domain.model.ServerConfig
+import com.hentaichan.app.domain.search.TagFallbackTranslator
 import kotlinx.coroutines.launch
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
@@ -500,27 +501,35 @@ private fun DetailHeaderMetadataSection(
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
                         shape = ExpressiveShapeTokens.Pill,
                         color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.height(28.dp),
                     ) {
-                        Text(
-                            text = gallery.category.koreanLabel(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = gallery.category.koreanLabel(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     Surface(
                         shape = ExpressiveShapeTokens.Pill,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
+                            .height(28.dp)
                             .clip(ExpressiveShapeTokens.Pill)
                             .clickable { onCopyGalleryId(gallery.id) },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -528,6 +537,7 @@ private fun DetailHeaderMetadataSection(
                                 text = "#${gallery.id}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
@@ -649,24 +659,32 @@ private fun DetailTagsSection(
                     tags.forEach { tag ->
                         val localized = localizedTags[tag.canonical]
                         val label = if (!localized.isNullOrBlank()) {
-                            "${tag.name} · $localized"
+                            localized
                         } else {
-                            tag.name
+                            TagFallbackTranslator.cleanTagText(tag.name)
                         }
                         Surface(
                             shape = ExpressiveShapeTokens.Pill,
                             color = namespaceContainerColor(namespace),
-                            modifier = Modifier.clickable {
-                                haptics.tick()
-                                onTagClick(tag)
-                            },
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(ExpressiveShapeTokens.Pill)
+                                .clickable {
+                                    haptics.tick()
+                                    onTagClick(tag)
+                                },
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = namespaceContentColor(namespace),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = namespaceContentColor(namespace),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -801,14 +819,14 @@ private fun TagContextMenuBottomSheet(
                 .padding(bottom = 24.dp),
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text(tag.canonical, style = MaterialTheme.typography.titleLarge)
-                if (!localizedName.isNullOrBlank()) {
-                    Text(
-                        text = localizedName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                val heading = localizedName?.takeIf { it.isNotBlank() }
+                    ?: TagFallbackTranslator.cleanTagText(tag.name)
+                Text(heading, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = tag.canonical,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             HorizontalDivider()
             ListItem(

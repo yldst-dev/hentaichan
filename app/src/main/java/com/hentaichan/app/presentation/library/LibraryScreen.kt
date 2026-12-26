@@ -783,8 +783,13 @@ private fun BookmarksSection(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val displayTitle = if (item.type == BookmarkType.TAG) {
+                                    uiState.localizedTags[item.targetKey]?.takeIf { it.isNotBlank() } ?: item.title
+                                } else {
+                                    item.title
+                                }
                                 Text(
-                                    text = item.title,
+                                    text = displayTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -1184,9 +1189,22 @@ private fun BlacklistSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.value, style = MaterialTheme.typography.bodyLarge)
+                                val localized = if (entry.type == BlacklistType.TAG) {
+                                    uiState.localizedTags[entry.value]?.takeIf { it.isNotBlank() }
+                                } else {
+                                    null
+                                }
                                 Text(
-                                    text = if (entry.type == BlacklistType.TAG) "차단 태그" else "차단 업로더",
+                                    text = localized ?: entry.value,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = when {
+                                        entry.type == BlacklistType.TAG && localized != null ->
+                                            "차단 태그 · ${entry.value}"
+                                        entry.type == BlacklistType.TAG -> "차단 태그"
+                                        else -> "차단 업로더"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

@@ -39,4 +39,25 @@ class TagDictionaryParserTest {
         val webtoon = requireNotNull(entries["other:webtoon"])
         assertEquals("条漫", webtoon.zhName)
     }
+
+    @Test
+    fun cleansUnderscoresAndIgnoresTrailingScriptArrays() {
+        val sampleJs = """
+            const localizedTags = {
+            "ko": [
+            ["female:sole_female","단독_여성"]
+            ],
+            "zh": [
+            ["female:sole_female","单女主"]
+            ]
+            };
+            const komiIds = [["fake:should_ignore","ignored"]];
+        """.trimIndent()
+
+        val entries = parser.parseLocalizedTagsJs(sampleJs).associateBy { it.canonical }
+        assertEquals(1, entries.size)
+        val soleFemale = requireNotNull(entries["female:sole_female"])
+        assertEquals("단독 여성", soleFemale.koName)
+        assertEquals("单女主", soleFemale.zhName)
+    }
 }

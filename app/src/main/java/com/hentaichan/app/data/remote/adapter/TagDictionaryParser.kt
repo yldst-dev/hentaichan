@@ -1,6 +1,7 @@
 package com.hentaichan.app.data.remote.adapter
 
 import com.hentaichan.app.data.local.entity.TagDictionaryEntity
+import com.hentaichan.app.domain.search.TagFallbackTranslator
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -29,21 +30,22 @@ class TagDictionaryParser @Inject constructor(
                 canonical = dto.canonical,
                 namespace = dto.namespace,
                 enName = dto.enName,
-                koName = dto.koName,
-                zhName = dto.zhName,
+                koName = TagFallbackTranslator.cleanTagText(dto.koName),
+                zhName = dto.zhName.trim(),
             )
         }
     }
 
     fun parseLocalizedTagsJs(jsSource: String): List<TagDictionaryEntity> {
+        val scopedSource = extractLocalizedTagsBlock(jsSource)
         val merged = LinkedHashMap<String, MutableTagEntry>()
-        val headers = langHeaderRegex.findAll(jsSource).toList()
+        val headers = langHeaderRegex.findAll(scopedSource).toList()
 
         for (index in headers.indices) {
             val lang = headers[index].groupValues[1]
             val start = headers[index].range.last + 1
-            val end = if (index + 1 < headers.size) headers[index + 1].range.first else jsSource.length
-            val section = jsSource.substring(start, end)
+            val end = if (index + 1 < headers.size) headers[index + 1].range.first else scopedSource.length
+            val section = scopedSource.substring(start, end)
 
             for (match in pairRegex.findAll(section)) {
                 val canonical = match.groupValues[1].trim()
@@ -56,9 +58,9 @@ class TagDictionaryParser @Inject constructor(
                     MutableTagEntry(canonical = canonical, namespace = namespace, enName = enName)
                 }
                 if (lang == "ko") {
-                    entry.koName = localized
+                    entry.koName = TagFallbackTranslator.cleanTagText(localized)
                 } else if (lang == "zh") {
-                    entry.zhName = localized
+                    entry.zhName = localized.trim()
                 }
             }
         }
@@ -71,6 +73,18 @@ class TagDictionaryParser @Inject constructor(
                 koName = it.koName,
                 zhName = it.zhName,
             )
+        }
+    }
+
+    private fun extractLocalizedTagsBlock(jsSource: String): String {
+        val marker = jsSource.indexOf("localizedTags")
+        val blockStart = if (marker >= 0) jsSource.indexOf('{', marker) else -1
+        if (blockStart < 0) return jsSource
+        val blockEnd = jsSource.indexOf("};", blockStart)
+        return if (blockEnd > blockStart) {
+            jsSource.substring(blockStart, blockEnd + 2)
+        } else {
+            jsSource.substring(blockStart)
         }
     }
 

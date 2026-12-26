@@ -76,5 +76,8 @@ data class TagSuggestion(
     val zhName: String = "",
 ) {
     val displayLabel: String
-        get() = if (koName.isNotBlank()) "$canonical ($koName)" else canonical
+        get() {
+            val cleanedKo = koName.replace('_', ' ').trim()
+            return if (cleanedKo.isNotEmpty()) cleanedKo else enName.replace('_', ' ').trim().ifEmpty { canonical }
+        }
 }

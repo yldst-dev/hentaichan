@@ -9,6 +9,7 @@ import com.hentaichan.app.domain.model.DownloadStatus
 import com.hentaichan.app.domain.model.GalleryCategory
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.SearchSort
+import com.hentaichan.app.domain.search.TagFallbackTranslator
 
 fun GalleryCategory.koreanLabel(): String = when (this) {
     GalleryCategory.DOUJINSHI -> "동인지"
@@ -73,7 +74,15 @@ fun namespaceKoreanLabel(namespace: String): String = when (namespace.lowercase(
     "other" -> "기타"
     "cosplayer" -> "코스어"
     "location" -> "장소"
+    "reclass" -> "재분류"
     else -> namespace
+}
+
+fun languageDisplayLabel(enName: String): String {
+    val cleaned = enName.trim()
+    if (cleaned.isEmpty()) return ""
+    return TagFallbackTranslator.translateOrNull("language", cleaned)
+        ?: TagFallbackTranslator.cleanTagText(cleaned)
 }
 
 @Composable

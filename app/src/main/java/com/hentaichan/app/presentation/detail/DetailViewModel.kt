@@ -18,6 +18,7 @@ import com.hentaichan.app.domain.model.GalleryTag
 import com.hentaichan.app.domain.model.OfflineGallerySummary
 import com.hentaichan.app.domain.model.ServerConfig
 import com.hentaichan.app.domain.search.TagChipState
+import com.hentaichan.app.domain.search.TagFallbackTranslator
 import com.hentaichan.app.presentation.common.SearchSessionStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -206,7 +207,7 @@ class DetailViewModel @Inject constructor(
                 searchSessionStore.addOrUpdateTagChip(intent.tag.canonical, TagChipState.INCLUDE, display)
                 _uiState.update { it.copy(selectedTagForMenu = null) }
                 viewModelScope.launch {
-                    _effects.emit(DetailEffect.ShowMessage("검색에 포함됨: ${intent.tag.canonical}"))
+                    _effects.emit(DetailEffect.ShowMessage("검색에 포함됨: $display"))
                     _effects.emit(DetailEffect.NavigateToExplore)
                 }
             }
@@ -215,15 +216,16 @@ class DetailViewModel @Inject constructor(
                 searchSessionStore.addOrUpdateTagChip(intent.tag.canonical, TagChipState.EXCLUDE, display)
                 _uiState.update { it.copy(selectedTagForMenu = null) }
                 viewModelScope.launch {
-                    _effects.emit(DetailEffect.ShowMessage("검색에서 제외됨: ${intent.tag.canonical}"))
+                    _effects.emit(DetailEffect.ShowMessage("검색에서 제외됨: $display"))
                     _effects.emit(DetailEffect.NavigateToExplore)
                 }
             }
             is DetailIntent.BlockTagPermanently -> {
+                val display = formatTagDisplay(intent.tag)
                 viewModelScope.launch {
                     libraryRepository.addToBlacklist(BlacklistType.TAG, intent.tag.canonical)
                     _uiState.update { it.copy(selectedTagForMenu = null) }
-                    _effects.emit(DetailEffect.ShowMessage("영구 차단됨: ${intent.tag.canonical}"))
+                    _effects.emit(DetailEffect.ShowMessage("영구 차단됨: $display"))
                 }
             }
             is DetailIntent.SearchUploader -> {
@@ -319,7 +321,7 @@ class DetailViewModel @Inject constructor(
 
     private fun formatTagDisplay(tag: GalleryTag): String {
         val ko = _uiState.value.localizedTags[tag.canonical]
-        return if (!ko.isNullOrBlank()) "${tag.canonical} ($ko)" else tag.canonical
+        return if (!ko.isNullOrBlank()) ko else TagFallbackTranslator.cleanTagText(tag.name)
     }
 
     private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

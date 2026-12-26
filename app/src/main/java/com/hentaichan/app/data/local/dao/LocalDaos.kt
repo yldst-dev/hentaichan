@@ -183,6 +183,12 @@ interface TagDictionaryDao {
     @Query("SELECT * FROM tag_dictionary WHERE canonical IN (:canonicals)")
     suspend fun findByCanonicals(canonicals: List<String>): List<TagDictionaryEntity>
 
+    @Query("SELECT * FROM tag_dictionary WHERE en_name IN (:enNames) AND ko_name != ''")
+    suspend fun findByEnNames(enNames: List<String>): List<TagDictionaryEntity>
+
+    @Query("SELECT * FROM tag_dictionary")
+    suspend fun getAll(): List<TagDictionaryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entries: List<TagDictionaryEntity>)
 

@@ -3,6 +3,7 @@ package com.hentaichan.app.presentation.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hentaichan.app.data.preferences.SettingsRepository
+import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
 import com.hentaichan.app.data.repository.PendingUndoBanner
@@ -43,6 +44,7 @@ data class LibraryUiState(
     val history: List<ReadingHistoryItem> = emptyList(),
     val downloads: List<OfflineGallerySummary> = emptyList(),
     val blacklist: List<BlacklistEntry> = emptyList(),
+    val localizedTags: Map<String, String> = emptyMap(),
     val selectedIds: Set<Long> = emptySet(),
     val undoBanner: PendingUndoBanner? = null,
 ) {
@@ -126,6 +128,7 @@ sealed interface LibraryEffect {
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
+    private val galleryRepository: GalleryRepository,
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val offlineStorageManager: OfflineStorageManager,
@@ -179,6 +182,15 @@ class LibraryViewModel @Inject constructor(
                 }
                 val visibleBookmarks = bundle.bookmarks.filterNot { it.id in pending.bookmarkIds }
                 val visibleDownloads = bundle.downloads.filterNot { it.galleryId in pending.downloadIds }
+                val tagKeys = buildList {
+                    bundle.blacklist.filter { it.type == BlacklistType.TAG }.forEach { add(it.value) }
+                    visibleBookmarks.filter { it.type == BookmarkType.TAG }.forEach { add(it.targetKey) }
+                }
+                val localized = if (tagKeys.isEmpty()) {
+                    emptyMap()
+                } else {
+                    galleryRepository.localizeTags(tagKeys)
+                }
                 _uiState.update { current ->
                     current.copy(
                         folders = bundle.folders,
@@ -187,6 +199,7 @@ class LibraryViewModel @Inject constructor(
                         history = bundle.history,
                         downloads = visibleDownloads,
                         blacklist = bundle.blacklist,
+                        localizedTags = localized,
                         undoBanner = pending.undoBanner,
                     ).pruneSelection()
                 }
