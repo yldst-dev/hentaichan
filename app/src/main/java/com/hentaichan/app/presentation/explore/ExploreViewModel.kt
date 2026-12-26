@@ -1,0 +1,310 @@
+package com.hentaichan.app.presentation.explore
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import com.hentaichan.app.data.preferences.SettingsRepository
+import com.hentaichan.app.data.repository.GalleryRepository
+import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.domain.model.BlacklistType
+import com.hentaichan.app.domain.model.Gallery
+import com.hentaichan.app.domain.model.GalleryCategory
+import com.hentaichan.app.domain.model.LanguageTagPreset
+import com.hentaichan.app.domain.model.MasterFilterPreset
+import com.hentaichan.app.domain.model.SearchSort
+import com.hentaichan.app.domain.model.ServerConfig
+import com.hentaichan.app.domain.model.TagSuggestion
+import com.hentaichan.app.domain.search.SearchQueryBuilder
+import com.hentaichan.app.domain.search.TagChipState
+import com.hentaichan.app.presentation.common.ExploreQueryState
+import com.hentaichan.app.presentation.common.SearchReturnContext
+import com.hentaichan.app.presentation.common.SearchSessionStore
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class ExploreUiState(
+    val queryState: ExploreQueryState = ExploreQueryState(),
+    val returnContext: SearchReturnContext? = null,
+    val enabledMasterFilters: Set<MasterFilterPreset> = emptySet(),
+    val searchInput: String = "",
+    val suggestions: List<TagSuggestion> = emptyList(),
+    val isSuggestionsVisible: Boolean = false,
+    val isFilterSheetVisible: Boolean = false,
+    val totalSearchCount: Long? = null,
+    val isCountLoading: Boolean = false,
+    val thumbServerUrl: String = ServerConfig.DEFAULT_THUMB_SERVER_URL,
+    val overflowExcludeCount: Int = 0,
+    val recentSearches: List<String> = emptyList(),
+)
+
+sealed interface ExploreIntent {
+    data class SearchInputChanged(val text: String) : ExploreIntent
+    data object SubmitSearchInput : ExploreIntent
+    data class SelectSuggestion(val suggestion: TagSuggestion, val state: TagChipState) : ExploreIntent
+    data class ToggleTagChip(val canonical: String) : ExploreIntent
+    data class RemoveTagChip(val canonical: String) : ExploreIntent
+    data class SelectLanguagePreset(val preset: LanguageTagPreset?) : ExploreIntent
+    data class ToggleMasterFilter(val preset: MasterFilterPreset) : ExploreIntent
+    data class SetAllMasterFilters(val enabled: Boolean) : ExploreIntent
+    data object ReturnToSourceGallery : ExploreIntent
+    data object DismissSuggestions : ExploreIntent
+    data object OpenFilterSheet : ExploreIntent
+    data object CloseFilterSheet : ExploreIntent
+    data class ApplyFilters(
+        val categories: Set<GalleryCategory>,
+        val sort: SearchSort,
+        val uploader: String?,
+        val minViews: Long?,
+        val maxViews: Long?,
+        val minRating: Int?,
+        val maxRating: Int?,
+        val minPages: Int?,
+        val maxPages: Int?,
+    ) : ExploreIntent
+    data object ResetFilters : ExploreIntent
+    data class ApplyRecentSearch(val query: String) : ExploreIntent
+    data object Refresh : ExploreIntent
+}
+
+sealed interface ExploreEffect {
+    data class ShowMessage(val message: String) : ExploreEffect
+    data class NavigateBackToGallery(val galleryId: Long) : ExploreEffect
+}
+
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+@HiltViewModel
+class ExploreViewModel @Inject constructor(
+    private val galleryRepository: GalleryRepository,
+    private val libraryRepository: LibraryRepository,
+    private val settingsRepository: SettingsRepository,
+    private val searchSessionStore: SearchSessionStore,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ExploreUiState())
+    val uiState: StateFlow<ExploreUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<ExploreEffect>()
+    val effects: SharedFlow<ExploreEffect> = _effects.asSharedFlow()
+
+    private val autocompleteQuery = MutableStateFlow("")
+
+    val galleriesFlow: Flow<PagingData<Gallery>> = combine(
+        searchSessionStore.isRestored,
+        searchSessionStore.queryState,
+        libraryRepository.observeBlacklist(),
+        settingsRepository.enabledMasterFilters,
+    ) { restored, queryState, blacklist, masterFilters ->
+        if (!restored) {
+            null
+        } else {
+            val blockedTags = blacklist
+                .filter { it.type == BlacklistType.TAG }
+                .map { it.value }
+                .toSet() + MasterFilterPreset.collectBlockedTags(masterFilters)
+            val blockedUploaders = blacklist
+                .filter { it.type == BlacklistType.UPLOADER }
+                .map { it.value }
+                .toSet()
+            Triple(queryState, blockedTags, blockedUploaders)
+        }
+    }.filterNotNull().flatMapLatest { (queryState, blockedTags, blockedUploaders) ->
+        val plan = SearchQueryBuilder.build(
+            tagChips = queryState.tagChips,
+            freeText = queryState.freeText,
+            globalBlockedTags = blockedTags,
+            globalBlockedUploaders = blockedUploaders,
+        )
+        _uiState.update {
+            it.copy(
+                queryState = queryState,
+                overflowExcludeCount = plan.overflowedExcludeTags.size,
+            )
+        }
+        galleryRepository.searchPager(
+            baseParams = queryState.toBaseSearchParams(),
+            tagChips = queryState.tagChips,
+            freeText = queryState.freeText,
+            globalBlockedTags = blockedTags,
+            globalBlockedUploaders = blockedUploaders,
+        )
+    }.cachedIn(viewModelScope)
+
+    init {
+        viewModelScope.launch {
+            searchSessionStore.queryState.collect { queryState ->
+                _uiState.update { it.copy(queryState = queryState) }
+            }
+        }
+        viewModelScope.launch {
+            searchSessionStore.returnContext.collect { returnCtx ->
+                _uiState.update { it.copy(returnContext = returnCtx) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.enabledMasterFilters.collect { presets ->
+                _uiState.update { it.copy(enabledMasterFilters = presets) }
+            }
+        }
+        viewModelScope.launch {
+            val config = galleryRepository.getServerConfig()
+            _uiState.update { it.copy(thumbServerUrl = config.thumbServerUrl) }
+        }
+        viewModelScope.launch {
+            libraryRepository.observeSearchHistory().collect { history ->
+                _uiState.update { it.copy(recentSearches = history) }
+            }
+        }
+        viewModelScope.launch {
+            autocompleteQuery
+                .debounce(500L)
+                .distinctUntilChanged()
+                .collect { query ->
+                    if (query.isBlank()) {
+                        _uiState.update { it.copy(suggestions = emptyList()) }
+                    } else {
+                        val suggestions = galleryRepository.autocompleteTags(query)
+                        _uiState.update { it.copy(suggestions = suggestions) }
+                    }
+                }
+        }
+    }
+
+    fun onIntent(intent: ExploreIntent) {
+        when (intent) {
+            is ExploreIntent.SearchInputChanged -> {
+                _uiState.update {
+                    it.copy(
+                        searchInput = intent.text,
+                        isSuggestionsVisible = intent.text.isNotBlank(),
+                    )
+                }
+                autocompleteQuery.value = intent.text
+            }
+            ExploreIntent.SubmitSearchInput -> submitRawInput()
+            is ExploreIntent.SelectSuggestion -> {
+                searchSessionStore.addOrUpdateTagChip(
+                    canonical = intent.suggestion.canonical,
+                    state = intent.state,
+                    displayLabel = intent.suggestion.displayLabel,
+                )
+                _uiState.update {
+                    it.copy(searchInput = "", suggestions = emptyList(), isSuggestionsVisible = false)
+                }
+                autocompleteQuery.value = ""
+                viewModelScope.launch {
+                    libraryRepository.recordSearchQuery(intent.suggestion.canonical)
+                }
+            }
+            is ExploreIntent.ToggleTagChip -> searchSessionStore.toggleTagChip(intent.canonical)
+            is ExploreIntent.RemoveTagChip -> searchSessionStore.removeTagChip(intent.canonical)
+            is ExploreIntent.SelectLanguagePreset -> searchSessionStore.selectLanguagePreset(intent.preset)
+            is ExploreIntent.ToggleMasterFilter -> viewModelScope.launch {
+                settingsRepository.toggleMasterFilter(intent.preset)
+            }
+            is ExploreIntent.SetAllMasterFilters -> viewModelScope.launch {
+                settingsRepository.setAllMasterFilters(intent.enabled)
+            }
+            ExploreIntent.ReturnToSourceGallery -> {
+                val context = searchSessionStore.popReturnContext() ?: return
+                viewModelScope.launch {
+                    _effects.emit(ExploreEffect.NavigateBackToGallery(context.fromGalleryId))
+                }
+            }
+            ExploreIntent.DismissSuggestions -> _uiState.update { it.copy(isSuggestionsVisible = false) }
+            ExploreIntent.OpenFilterSheet -> {
+                _uiState.update { it.copy(isFilterSheetVisible = true) }
+                loadTotalCount()
+            }
+            ExploreIntent.CloseFilterSheet -> _uiState.update { it.copy(isFilterSheetVisible = false) }
+            is ExploreIntent.ApplyFilters -> {
+                searchSessionStore.updateFilters { current ->
+                    current.copy(
+                        categories = intent.categories.ifEmpty { GalleryCategory.DEFAULT_SELECTED },
+                        sort = intent.sort,
+                        uploader = intent.uploader?.trim()?.takeIf { it.isNotEmpty() },
+                        minViews = intent.minViews,
+                        maxViews = intent.maxViews,
+                        minRating = intent.minRating,
+                        maxRating = intent.maxRating,
+                        minPages = intent.minPages,
+                        maxPages = intent.maxPages,
+                    )
+                }
+                _uiState.update { it.copy(isFilterSheetVisible = false) }
+            }
+            ExploreIntent.ResetFilters -> {
+                searchSessionStore.resetFilters()
+                _uiState.update { it.copy(isFilterSheetVisible = false, totalSearchCount = null) }
+            }
+            is ExploreIntent.ApplyRecentSearch -> {
+                _uiState.update { it.copy(searchInput = intent.query, isSuggestionsVisible = false) }
+                submitRawInput()
+            }
+            ExploreIntent.Refresh -> searchSessionStore.forceRefresh()
+        }
+    }
+
+    private fun submitRawInput() {
+        val raw = _uiState.value.searchInput.trim()
+        if (raw.isEmpty()) {
+            searchSessionStore.setFreeText("")
+            _uiState.update { it.copy(isSuggestionsVisible = false) }
+            return
+        }
+        val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val freeWords = mutableListOf<String>()
+        for (token in tokens) {
+            val isExcluded = token.startsWith("-")
+            val body = token.removePrefix("-").removePrefix("+")
+            if (':' in body && !body.startsWith(':') && !body.endsWith(':')) {
+                searchSessionStore.addOrUpdateTagChip(
+                    canonical = body,
+                    state = if (isExcluded) TagChipState.EXCLUDE else TagChipState.INCLUDE,
+                    displayLabel = body,
+                )
+            } else {
+                freeWords.add(token)
+            }
+        }
+        searchSessionStore.setFreeText(freeWords.joinToString(" "))
+        _uiState.update {
+            it.copy(searchInput = "", suggestions = emptyList(), isSuggestionsVisible = false)
+        }
+        autocompleteQuery.value = ""
+        viewModelScope.launch {
+            libraryRepository.recordSearchQuery(raw)
+        }
+    }
+
+    private fun loadTotalCount() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCountLoading = true) }
+            val queryState = searchSessionStore.queryState.value
+            val plan = SearchQueryBuilder.build(
+                tagChips = queryState.tagChips,
+                freeText = queryState.freeText,
+            )
+            val count = runCatching {
+                galleryRepository.searchCount(queryState.toBaseSearchParams(), plan)
+            }.getOrNull()
+            _uiState.update { it.copy(totalSearchCount = count, isCountLoading = false) }
+        }
+    }
+}

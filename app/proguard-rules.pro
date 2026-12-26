@@ -1,0 +1,10 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep,allowobfuscation,allowshrinking class com.hentaichan.app.data.remote.dto.** { *; }
+-keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.backup.** { *; }
+-keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.update.** { *; }
+-keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.model.SavedExploreQuery { *; }
+-keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.model.SavedTagChip { *; }
+-keepclassmembers class com.hentaichan.app.** {
+    *** Companion;
+    *** serializer();
+}

@@ -1,0 +1,309 @@
+package com.hentaichan.app.presentation.navigation
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuOpen
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.WideNavigationRailValue
+import androidx.compose.material3.rememberWideNavigationRailState
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.hentaichan.app.presentation.common.LocalAppHaptics
+import com.hentaichan.app.presentation.common.LocalFoldPosture
+import com.hentaichan.app.presentation.detail.DetailScreen
+import com.hentaichan.app.presentation.explore.ExploreScreen
+import com.hentaichan.app.presentation.library.LibraryScreen
+import com.hentaichan.app.presentation.settings.SettingsScreen
+import com.hentaichan.app.presentation.viewer.ViewerScreen
+import kotlinx.coroutines.launch
+
+private enum class TopDestination(
+    val label: String,
+    val icon: ImageVector,
+) {
+    EXPLORE("탐색", Icons.Rounded.Explore),
+    LIBRARY("라이브러리", Icons.Rounded.CollectionsBookmark),
+    SETTINGS("설정", Icons.Rounded.Settings),
+}
+
+private const val ROUTE_MAIN = "main"
+private const val ROUTE_DETAIL = "detail/{galleryId}"
+private const val ROUTE_VIEWER = "viewer/{galleryId}?startPage={startPage}"
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun HentaiChanRootApp(
+    windowWidthSizeClass: WindowWidthSizeClass,
+    loadInitialTabName: suspend () -> String? = { null },
+    onPersistTabName: suspend (String) -> Unit = {},
+) {
+    val navController = rememberNavController()
+    val scope = rememberCoroutineScope()
+    var selectedTab by rememberSaveable { mutableStateOf<TopDestination?>(null) }
+    var selectedExploreGalleryId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (selectedTab == null) {
+            val savedName = loadInitialTabName()
+            selectedTab = savedName?.let { name ->
+                TopDestination.entries.firstOrNull { it.name == name }
+            } ?: TopDestination.EXPLORE
+        }
+    }
+
+    fun selectAndPersistTab(destination: TopDestination) {
+        selectedTab = destination
+        scope.launch { onPersistTabName(destination.name) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        val activeTab = selectedTab ?: return@Box
+        NavHost(
+            navController = navController,
+            startDestination = ROUTE_MAIN,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            composable(ROUTE_MAIN) {
+                MainTabShell(
+                    windowWidthSizeClass = windowWidthSizeClass,
+                    selectedTab = activeTab,
+                    selectedExploreGalleryId = selectedExploreGalleryId,
+                    onSelectTab = ::selectAndPersistTab,
+                    onSelectExploreGallery = { selectedExploreGalleryId = it },
+                    onOpenDetail = { galleryId -> navController.navigate("detail/$galleryId") },
+                    onOpenReader = { galleryId, startPage ->
+                        navController.navigate("viewer/$galleryId?startPage=$startPage")
+                    },
+                )
+            }
+
+            composable(
+                route = ROUTE_DETAIL,
+                arguments = listOf(navArgument("galleryId") { type = NavType.LongType }),
+            ) {
+                DetailScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenReader = { galleryId, startPage ->
+                        navController.navigate("viewer/$galleryId?startPage=$startPage")
+                    },
+                    onOpenGallery = { newerId ->
+                        navController.navigate("detail/$newerId")
+                    },
+                    onNavigateToExplore = {
+                        selectAndPersistTab(TopDestination.EXPLORE)
+                        navController.popBackStack(ROUTE_MAIN, inclusive = false)
+                    },
+                )
+            }
+
+            composable(
+                route = ROUTE_VIEWER,
+                arguments = listOf(
+                    navArgument("galleryId") { type = NavType.LongType },
+                    navArgument("startPage") {
+                        type = NavType.IntType
+                        defaultValue = 0
+                    },
+                ),
+            ) {
+                ViewerScreen(
+                    onBack = { navController.popBackStack() },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MainTabShell(
+    windowWidthSizeClass: WindowWidthSizeClass,
+    selectedTab: TopDestination,
+    selectedExploreGalleryId: Long?,
+    onSelectTab: (TopDestination) -> Unit,
+    onSelectExploreGallery: (Long?) -> Unit,
+    onOpenDetail: (Long) -> Unit,
+    onOpenReader: (galleryId: Long, startPage: Int) -> Unit,
+) {
+    val foldPosture = LocalFoldPosture.current
+    val haptics = LocalAppHaptics.current
+    val useWideRail = windowWidthSizeClass != WindowWidthSizeClass.Compact || foldPosture.isBookPosture
+    val railState = rememberWideNavigationRailState(WideNavigationRailValue.Collapsed)
+    val scope = rememberCoroutineScope()
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        bottomBar = {
+            if (!useWideRail) {
+                ShortNavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    TopDestination.entries.forEach { dest ->
+                        ShortNavigationBarItem(
+                            selected = selectedTab == dest,
+                            onClick = {
+                                if (selectedTab != dest) haptics.tick()
+                                onSelectTab(dest)
+                            },
+                            icon = { Icon(dest.icon, contentDescription = dest.label) },
+                            label = { Text(dest.label) },
+                        )
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (useWideRail) {
+                val expanded = railState.targetValue == WideNavigationRailValue.Expanded
+                WideNavigationRail(
+                    state = railState,
+                    header = {
+                        IconButton(
+                            onClick = {
+                                haptics.toggle(!expanded)
+                                scope.launch { railState.toggle() }
+                            },
+                            modifier = Modifier.padding(start = 12.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (expanded) Icons.AutoMirrored.Rounded.MenuOpen else Icons.Rounded.Menu,
+                                contentDescription = if (expanded) "메뉴 접기" else "메뉴 펼치기",
+                            )
+                        }
+                    },
+                ) {
+                    TopDestination.entries.forEach { dest ->
+                        WideNavigationRailItem(
+                            railExpanded = expanded,
+                            selected = selectedTab == dest,
+                            onClick = {
+                                if (selectedTab != dest) haptics.tick()
+                                onSelectTab(dest)
+                            },
+                            icon = { Icon(dest.icon, contentDescription = dest.label) },
+                            label = { Text(dest.label) },
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                when (selectedTab) {
+                    TopDestination.EXPLORE -> {
+                        val showInlineDetailPane = foldPosture.supportsTwoPane && selectedExploreGalleryId != null
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            ExploreScreen(
+                                windowWidthSizeClass = windowWidthSizeClass,
+                                isSplitPaneActive = showInlineDetailPane,
+                                onGalleryClick = { galleryId ->
+                                    if (foldPosture.supportsTwoPane) {
+                                        onSelectExploreGallery(galleryId)
+                                    } else {
+                                        onOpenDetail(galleryId)
+                                    }
+                                },
+                                onReturnToGallery = { galleryId ->
+                                    if (foldPosture.supportsTwoPane) {
+                                        onSelectExploreGallery(galleryId)
+                                    } else {
+                                        onOpenDetail(galleryId)
+                                    }
+                                },
+                                modifier = Modifier.weight(if (showInlineDetailPane) 0.54f else 1f),
+                            )
+
+                            AnimatedVisibility(
+                                visible = showInlineDetailPane,
+                                enter = fadeIn() + expandHorizontally(),
+                                exit = fadeOut() + shrinkHorizontally(),
+                                modifier = Modifier
+                                    .weight(0.46f)
+                                    .fillMaxHeight(),
+                            ) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    val hingeGap = foldPosture.hingeWidthDp.coerceAtLeast(0f)
+                                    if (hingeGap > 1f) {
+                                        Spacer(Modifier.width(hingeGap.dp))
+                                    } else {
+                                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    selectedExploreGalleryId?.let { activeId ->
+                                        DetailScreen(
+                                            galleryIdOverride = activeId,
+                                            isEmbeddedPane = true,
+                                            onBack = { onSelectExploreGallery(null) },
+                                            onOpenReader = onOpenReader,
+                                            onOpenGallery = { newerId -> onSelectExploreGallery(newerId) },
+                                            onNavigateToExplore = { onSelectExploreGallery(null) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TopDestination.LIBRARY -> {
+                        LibraryScreen(
+                            onOpenDetail = onOpenDetail,
+                            onOpenReader = onOpenReader,
+                            onNavigateToExplore = { onSelectTab(TopDestination.EXPLORE) },
+                        )
+                    }
+
+                    TopDestination.SETTINGS -> {
+                        SettingsScreen()
+                    }
+                }
+            }
+        }
+    }
+}

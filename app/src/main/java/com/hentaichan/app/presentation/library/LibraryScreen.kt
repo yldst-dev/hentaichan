@@ -1,0 +1,1207 @@
+package com.hentaichan.app.presentation.library
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.hentaichan.app.domain.model.BlacklistType
+import com.hentaichan.app.domain.model.BookmarkFolder
+import com.hentaichan.app.domain.model.BookmarkType
+import com.hentaichan.app.domain.model.DownloadStatus
+import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
+import com.hentaichan.app.presentation.common.ExpressiveEmptyState
+import com.hentaichan.app.presentation.common.LocalAppHaptics
+import com.hentaichan.app.presentation.common.LocalFoldPosture
+import com.hentaichan.app.presentation.common.ShadowlessDefaults
+import com.hentaichan.app.presentation.common.ShadowlessSnackbar
+import com.hentaichan.app.presentation.common.UndoDeletionBanner
+import com.hentaichan.app.presentation.common.koreanLabel
+import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
+import kotlinx.coroutines.launch
+import java.io.File
+
+private enum class FolderPickerPurpose {
+    MOVE_BOOKMARKS,
+    BOOKMARK_HISTORY,
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    onOpenDetail: (Long) -> Unit,
+    onOpenReader: (galleryId: Long, startPage: Int) -> Unit,
+    onNavigateToExplore: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: LibraryViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val haptics = LocalAppHaptics.current
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var folderPickerPurpose by remember { mutableStateOf<FolderPickerPurpose?>(null) }
+    val columns = if (LocalFoldPosture.current.supportsTwoPane) 2 else 1
+
+    BackHandler(enabled = uiState.isSelectionMode) {
+        viewModel.onIntent(LibraryIntent.ClearSelection)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                LibraryEffect.NavigateToExplore -> onNavigateToExplore()
+                is LibraryEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 12.dp),
+        ) {
+            if (uiState.isSelectionMode) {
+                LibrarySelectionHeader(
+                    selectedCount = uiState.selectedIds.size,
+                    isAllSelected = uiState.isAllVisibleSelected,
+                    onClose = {
+                        haptics.tick()
+                        viewModel.onIntent(LibraryIntent.ClearSelection)
+                    },
+                    onToggleSelectAll = {
+                        haptics.toggle(!uiState.isAllVisibleSelected)
+                        viewModel.onIntent(LibraryIntent.ToggleSelectAll)
+                    },
+                )
+            } else {
+                Text(
+                    text = "라이브러리",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            ExpressiveConnectedToggleGroup(
+                options = LibraryTab.entries,
+                selected = uiState.selectedTab,
+                labelProvider = { it.label },
+                onSelect = { viewModel.onIntent(LibraryIntent.SelectTab(it)) },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            when (uiState.selectedTab) {
+                LibraryTab.BOOKMARKS -> BookmarksSection(
+                    uiState = uiState,
+                    columns = columns,
+                    onIntent = viewModel::onIntent,
+                    onOpenDetail = onOpenDetail,
+                )
+                LibraryTab.HISTORY -> HistorySection(
+                    uiState = uiState,
+                    columns = columns,
+                    onIntent = viewModel::onIntent,
+                    onOpenReader = onOpenReader,
+                )
+                LibraryTab.DOWNLOADS -> DownloadsSection(
+                    uiState = uiState,
+                    columns = columns,
+                    onIntent = viewModel::onIntent,
+                    onOpenReader = onOpenReader,
+                )
+                LibraryTab.BLACKLIST -> BlacklistSection(
+                    uiState = uiState,
+                    columns = columns,
+                    onIntent = viewModel::onIntent,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isSelectionMode,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            LibrarySelectionActionBar(
+                uiState = uiState,
+                onMoveBookmarks = { folderPickerPurpose = FolderPickerPurpose.MOVE_BOOKMARKS },
+                onBookmarkHistory = { folderPickerPurpose = FolderPickerPurpose.BOOKMARK_HISTORY },
+                onIntent = viewModel::onIntent,
+            )
+        }
+
+        if (uiState.selectedTab == LibraryTab.BOOKMARKS && !uiState.isSelectionMode) {
+            FloatingActionButton(
+                onClick = {
+                    haptics.click()
+                    showCreateFolderDialog = true
+                },
+                shape = MaterialShapes.Cookie9Sided.toShape(),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                elevation = ShadowlessDefaults.fabElevation(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 20.dp,
+                        bottom = if (uiState.undoBanner != null) 92.dp else 20.dp,
+                    )
+                    .size(60.dp),
+            ) {
+                Icon(Icons.Rounded.CreateNewFolder, contentDescription = "새 폴더 추가")
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.undoBanner != null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (uiState.isSelectionMode) 82.dp else 14.dp,
+                ),
+        ) {
+            uiState.undoBanner?.let { banner ->
+                UndoDeletionBanner(
+                    banner = banner,
+                    onUndo = { viewModel.onIntent(LibraryIntent.UndoPendingDeletion) },
+                )
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            snackbar = { ShadowlessSnackbar(it) },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    bottom = when {
+                        uiState.isSelectionMode && uiState.undoBanner != null -> 154.dp
+                        uiState.isSelectionMode || uiState.undoBanner != null -> 82.dp
+                        else -> 12.dp
+                    },
+                ),
+        )
+    }
+
+    folderPickerPurpose?.let { purpose ->
+        BatchFolderPickerSheet(
+            title = if (purpose == FolderPickerPurpose.MOVE_BOOKMARKS) {
+                "이동할 폴더 선택"
+            } else {
+                "북마크할 폴더 선택"
+            },
+            folders = uiState.folders,
+            onDismiss = { folderPickerPurpose = null },
+            onSelectFolder = { folderId ->
+                haptics.confirm()
+                when (purpose) {
+                    FolderPickerPurpose.MOVE_BOOKMARKS ->
+                        viewModel.onIntent(LibraryIntent.MoveSelectedBookmarksToFolder(folderId))
+                    FolderPickerPurpose.BOOKMARK_HISTORY ->
+                        viewModel.onIntent(LibraryIntent.BookmarkSelectedHistoryToFolder(folderId))
+                }
+                folderPickerPurpose = null
+            },
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            tonalElevation = 0.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("새 북마크 폴더") },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it.take(64) },
+                    label = { Text("폴더 이름") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (folderName.isNotBlank()) {
+                            haptics.confirm()
+                            viewModel.onIntent(LibraryIntent.CreateFolder(folderName))
+                            showCreateFolderDialog = false
+                        }
+                    },
+                ) {
+                    Text("생성")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("취소")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LibrarySelectionHeader(
+    selectedCount: Int,
+    isAllSelected: Boolean,
+    onClose: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "선택 취소",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                Text(
+                    text = "${selectedCount}개 선택됨",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            TextButton(onClick = onToggleSelectAll) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (isAllSelected) "전체 해제" else "전체 선택")
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySelectionActionBar(
+    uiState: LibraryUiState,
+    onMoveBookmarks: () -> Unit,
+    onBookmarkHistory: () -> Unit,
+    onIntent: (LibraryIntent) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (uiState.selectedTab) {
+                LibraryTab.BOOKMARKS -> {
+                    val hasGalleryBookmarks = uiState.visibleBookmarks.any {
+                        it.id in uiState.selectedIds && it.type == BookmarkType.GALLERY && it.galleryId != null
+                    }
+                    SelectionActionPillButton(
+                        icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                        label = "이동",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = {
+                            haptics.click()
+                            onMoveBookmarks()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasGalleryBookmarks) {
+                        SelectionActionPillButton(
+                            icon = Icons.Rounded.Download,
+                            label = "다운로드",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            onClick = {
+                                haptics.confirm()
+                                onIntent(LibraryIntent.DownloadSelectedBookmarks)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    SelectionActionPillButton(
+                        icon = Icons.Rounded.Delete,
+                        label = "삭제",
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = {
+                            haptics.reject()
+                            onIntent(LibraryIntent.DeleteSelected)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                LibraryTab.HISTORY -> {
+                    SelectionActionPillButton(
+                        icon = Icons.Rounded.BookmarkAdd,
+                        label = "북마크",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = {
+                            haptics.click()
+                            onBookmarkHistory()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SelectionActionPillButton(
+                        icon = Icons.Rounded.Delete,
+                        label = "삭제",
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = {
+                            haptics.reject()
+                            onIntent(LibraryIntent.DeleteSelected)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                LibraryTab.DOWNLOADS -> {
+                    val selectedDownloads = uiState.downloads.filter { it.galleryId in uiState.selectedIds }
+                    val canPause = selectedDownloads.any {
+                        it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+                    }
+                    val canResume = selectedDownloads.any {
+                        it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED
+                    }
+                    if (canResume) {
+                        SelectionActionPillButton(
+                            icon = Icons.Rounded.PlayArrow,
+                            label = "재개",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            onClick = {
+                                haptics.confirm()
+                                onIntent(LibraryIntent.ResumeSelectedDownloads)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (canPause) {
+                        SelectionActionPillButton(
+                            icon = Icons.Rounded.Pause,
+                            label = "일시정지",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            onClick = {
+                                haptics.tick()
+                                onIntent(LibraryIntent.PauseSelectedDownloads)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    SelectionActionPillButton(
+                        icon = Icons.Rounded.Delete,
+                        label = "삭제",
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = {
+                            haptics.reject()
+                            onIntent(LibraryIntent.DeleteSelected)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                LibraryTab.BLACKLIST -> {
+                    SelectionActionPillButton(
+                        icon = Icons.Rounded.Delete,
+                        label = "차단 해제 (${uiState.selectedIds.size})",
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = {
+                            haptics.reject()
+                            onIntent(LibraryIntent.DeleteSelected)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionPillButton(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .height(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BatchFolderPickerSheet(
+    title: String,
+    folders: List<BookmarkFolder>,
+    onDismiss: () -> Unit,
+    onSelectFolder: (Long) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    fun dismissSmoothly(afterHide: () -> Unit = onDismiss) {
+        scope.launch { sheetState.hide() }.invokeOnCompletion { afterHide() }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(4.dp))
+            folders.forEach { folder ->
+                ListItem(
+                    onClick = { dismissSmoothly { onSelectFolder(folder.id) } },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                ) {
+                    Text(folder.name, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { dismissSmoothly() },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text("닫기")
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckIndicator(selected: Boolean) {
+    Box(
+        modifier = Modifier.size(40.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = if (selected) "선택됨" else "선택 안 됨",
+            tint = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline
+            },
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BookmarksSection(
+    uiState: LibraryUiState,
+    columns: Int,
+    onIntent: (LibraryIntent) -> Unit,
+    onOpenDetail: (Long) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+    val visibleBookmarks = uiState.visibleBookmarks
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item(key = "all") {
+                FilterChip(
+                    selected = uiState.selectedFolderId == null,
+                    onClick = {
+                        if (uiState.selectedFolderId != null) haptics.tick()
+                        onIntent(LibraryIntent.SelectFolder(null))
+                    },
+                    label = { Text("전체 (${uiState.bookmarks.size})") },
+                    shape = ExpressiveShapeTokens.Pill,
+                )
+            }
+            items(uiState.folders, key = { it.id }) { folder ->
+                FilterChip(
+                    selected = uiState.selectedFolderId == folder.id,
+                    onClick = {
+                        if (uiState.selectedFolderId != folder.id) haptics.tick()
+                        onIntent(LibraryIntent.SelectFolder(folder.id))
+                    },
+                    label = { Text(folder.name) },
+                    shape = ExpressiveShapeTokens.Pill,
+                )
+            }
+        }
+
+        if (visibleBookmarks.isEmpty()) {
+            ExpressiveEmptyState(
+                icon = Icons.Rounded.Bookmarks,
+                title = "저장된 북마크가 없습니다",
+                subtitle = "작품 상세 화면에서 폴더별로 북마크를 추가해 보세요.",
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                gridItems(visibleBookmarks, key = { it.id }) { item ->
+                    val isSelected = item.id in uiState.selectedIds
+                    val cardColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        label = "bookmarkCardBg",
+                    )
+                    val cardShape = RoundedCornerShape(24.dp)
+
+                    Card(
+                        shape = cardShape,
+                        colors = CardDefaults.cardColors(containerColor = cardColor),
+                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        elevation = ShadowlessDefaults.cardElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .combinedClickable(
+                                onClick = {
+                                    if (uiState.isSelectionMode) {
+                                        haptics.toggle(!isSelected)
+                                        onIntent(LibraryIntent.ToggleSelection(item.id))
+                                    } else if (item.type == BookmarkType.GALLERY && item.galleryId != null) {
+                                        onOpenDetail(item.galleryId)
+                                    } else {
+                                        onIntent(LibraryIntent.SearchBookmarkTarget(item))
+                                    }
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onIntent(LibraryIntent.ToggleSelection(item.id))
+                                },
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (item.thumbUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = item.thumbUrl,
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 56.dp, height = 78.dp)
+                                        .clip(MaterialTheme.shapes.medium),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = when (item.type) {
+                                        BookmarkType.GALLERY -> "${item.category.koreanLabel()} · ${item.fileCount}P"
+                                        BookmarkType.ARTIST -> "작가 · ${item.targetKey}"
+                                        BookmarkType.TAG -> "태그 · ${item.targetKey}"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (uiState.isSelectionMode) {
+                                SelectionCheckIndicator(selected = isSelected)
+                            } else {
+                                IconButton(onClick = { onIntent(LibraryIntent.DeleteBookmark(item.id)) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "삭제")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HistorySection(
+    uiState: LibraryUiState,
+    columns: Int,
+    onIntent: (LibraryIntent) -> Unit,
+    onOpenReader: (Long, Int) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (uiState.history.isNotEmpty() && !uiState.isSelectionMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { onIntent(LibraryIntent.ClearAllHistory) }) {
+                    Text("전체 기록 삭제", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        if (uiState.history.isEmpty()) {
+            ExpressiveEmptyState(
+                icon = Icons.Rounded.History,
+                title = "읽기 기록이 없습니다",
+                subtitle = "작품을 열람하면 마지막 페이지가 자동으로 저장됩니다.",
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                gridItems(uiState.history, key = { it.galleryId }) { item ->
+                    val isSelected = item.galleryId in uiState.selectedIds
+                    val cardColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        label = "historyCardBg",
+                    )
+                    val cardShape = RoundedCornerShape(24.dp)
+
+                    Card(
+                        shape = cardShape,
+                        colors = CardDefaults.cardColors(containerColor = cardColor),
+                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        elevation = ShadowlessDefaults.cardElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .combinedClickable(
+                                onClick = {
+                                    if (uiState.isSelectionMode) {
+                                        haptics.toggle(!isSelected)
+                                        onIntent(LibraryIntent.ToggleSelection(item.galleryId))
+                                    } else {
+                                        onOpenReader(item.galleryId, item.lastReadPage)
+                                    }
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onIntent(LibraryIntent.ToggleSelection(item.galleryId))
+                                },
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AsyncImage(
+                                model = item.thumbUrl,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 78.dp)
+                                    .clip(MaterialTheme.shapes.medium),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Surface(
+                                    shape = ExpressiveShapeTokens.Pill,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Text(
+                                        text = "p.${item.lastReadPage + 1} / ${item.fileCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                            if (uiState.isSelectionMode) {
+                                SelectionCheckIndicator(selected = isSelected)
+                            } else {
+                                IconButton(onClick = { onIntent(LibraryIntent.DeleteHistory(item.galleryId)) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "기록 삭제")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DownloadsSection(
+    uiState: LibraryUiState,
+    columns: Int,
+    onIntent: (LibraryIntent) -> Unit,
+    onOpenReader: (Long, Int) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    if (uiState.downloads.isEmpty()) {
+        ExpressiveEmptyState(
+            icon = Icons.Rounded.DownloadDone,
+            title = "오프라인 작품이 없습니다",
+            subtitle = "다운로드한 작품은 기기 갤러리에 노출되지 않고 안전하게 격리됩니다.",
+        )
+        return
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        gridItems(uiState.downloads, key = { it.galleryId }) { item ->
+            val coverUri = remember(item.coverPath) {
+                item.coverPath.takeIf { it.isNotBlank() }?.let { Uri.fromFile(File(it)).toString() }
+            }
+            val isSelected = item.galleryId in uiState.selectedIds
+            val cardColor by animateColorAsState(
+                targetValue = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                label = "downloadCardBg",
+            )
+            val cardShape = RoundedCornerShape(24.dp)
+
+            Card(
+                shape = cardShape,
+                colors = CardDefaults.cardColors(containerColor = cardColor),
+                border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                elevation = ShadowlessDefaults.cardElevation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .combinedClickable(
+                        onClick = {
+                            if (uiState.isSelectionMode) {
+                                haptics.toggle(!isSelected)
+                                onIntent(LibraryIntent.ToggleSelection(item.galleryId))
+                            } else if (item.status == DownloadStatus.COMPLETED) {
+                                onOpenReader(item.galleryId, 0)
+                            }
+                        },
+                        onLongClick = {
+                            haptics.longPress()
+                            onIntent(LibraryIntent.ToggleSelection(item.galleryId))
+                        },
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (coverUri != null) {
+                            AsyncImage(
+                                model = coverUri,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 78.dp)
+                                    .clip(MaterialTheme.shapes.medium),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.status.koreanLabel()} · ${item.downloadedPages}/${item.fileCount}P",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (uiState.isSelectionMode) {
+                            SelectionCheckIndicator(selected = isSelected)
+                        } else {
+                            when (item.status) {
+                                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
+                                    IconButton(onClick = { onIntent(LibraryIntent.PauseDownload(item.galleryId)) }) {
+                                        Icon(Icons.Rounded.Pause, contentDescription = "일시정지")
+                                    }
+                                }
+                                DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
+                                    IconButton(onClick = { onIntent(LibraryIntent.ResumeDownload(item.galleryId)) }) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "재개")
+                                    }
+                                }
+                                DownloadStatus.COMPLETED -> Unit
+                            }
+                            IconButton(onClick = { onIntent(LibraryIntent.DeleteDownload(item.galleryId)) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "삭제")
+                            }
+                        }
+                    }
+                    if (item.fileCount > 0 && item.status != DownloadStatus.COMPLETED) {
+                        LinearProgressIndicator(
+                            progress = { item.downloadedPages.toFloat() / item.fileCount.toFloat() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BlacklistSection(
+    uiState: LibraryUiState,
+    columns: Int,
+    onIntent: (LibraryIntent) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+    var inputValue by remember { mutableStateOf("") }
+    var selectedType by remember { mutableStateOf(BlacklistType.TAG) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!uiState.isSelectionMode) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = selectedType == BlacklistType.TAG,
+                    onClick = { selectedType = BlacklistType.TAG },
+                    label = { Text("태그") },
+                    shape = ExpressiveShapeTokens.Pill,
+                )
+                FilterChip(
+                    selected = selectedType == BlacklistType.UPLOADER,
+                    onClick = { selectedType = BlacklistType.UPLOADER },
+                    label = { Text("업로더") },
+                    shape = ExpressiveShapeTokens.Pill,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = inputValue,
+                    onValueChange = { inputValue = it.take(128) },
+                    placeholder = {
+                        Text(
+                            text = if (selectedType == BlacklistType.TAG) "예: other:ai_generated" else "업로더 이름",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        if (inputValue.isNotBlank()) {
+                            haptics.confirm()
+                            onIntent(LibraryIntent.AddBlacklist(selectedType, inputValue))
+                            inputValue = ""
+                        }
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    elevation = ShadowlessDefaults.buttonElevation(),
+                ) {
+                    Text("차단")
+                }
+            }
+        }
+
+        if (uiState.blacklist.isEmpty()) {
+            ExpressiveEmptyState(
+                icon = Icons.Rounded.Block,
+                title = "차단 목록이 비어 있습니다",
+                subtitle = "원치 않는 태그나 업로더를 로컬에서 영구 숨김 처리할 수 있습니다.",
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                gridItems(uiState.blacklist, key = { it.id }) { entry ->
+                    val isSelected = entry.id in uiState.selectedIds
+                    val cardColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        label = "blacklistCardBg",
+                    )
+                    val cardShape = RoundedCornerShape(20.dp)
+
+                    Card(
+                        shape = cardShape,
+                        colors = CardDefaults.cardColors(containerColor = cardColor),
+                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        elevation = ShadowlessDefaults.cardElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .combinedClickable(
+                                onClick = {
+                                    if (uiState.isSelectionMode) {
+                                        haptics.toggle(!isSelected)
+                                        onIntent(LibraryIntent.ToggleSelection(entry.id))
+                                    }
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onIntent(LibraryIntent.ToggleSelection(entry.id))
+                                },
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.value, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (entry.type == BlacklistType.TAG) "차단 태그" else "차단 업로더",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (uiState.isSelectionMode) {
+                                SelectionCheckIndicator(selected = isSelected)
+                            } else {
+                                IconButton(onClick = { onIntent(LibraryIntent.RemoveBlacklist(entry.id)) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "차단 해제")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

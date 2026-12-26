@@ -1,0 +1,416 @@
+package com.hentaichan.app.presentation.library
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.hentaichan.app.data.preferences.SettingsRepository
+import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.repository.PendingDeletionCoordinator
+import com.hentaichan.app.data.repository.PendingUndoBanner
+import com.hentaichan.app.data.worker.OfflineStorageManager
+import com.hentaichan.app.domain.model.BlacklistEntry
+import com.hentaichan.app.domain.model.BlacklistType
+import com.hentaichan.app.domain.model.BookmarkFolder
+import com.hentaichan.app.domain.model.BookmarkItem
+import com.hentaichan.app.domain.model.BookmarkType
+import com.hentaichan.app.domain.model.DownloadStatus
+import com.hentaichan.app.domain.model.OfflineGallerySummary
+import com.hentaichan.app.domain.model.ReadingHistoryItem
+import com.hentaichan.app.presentation.common.SearchSessionStore
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+enum class LibraryTab(val label: String) {
+    BOOKMARKS("북마크"),
+    HISTORY("기록"),
+    DOWNLOADS("다운로드"),
+    BLACKLIST("차단"),
+}
+
+data class LibraryUiState(
+    val selectedTab: LibraryTab = LibraryTab.BOOKMARKS,
+    val folders: List<BookmarkFolder> = emptyList(),
+    val selectedFolderId: Long? = null,
+    val bookmarks: List<BookmarkItem> = emptyList(),
+    val history: List<ReadingHistoryItem> = emptyList(),
+    val downloads: List<OfflineGallerySummary> = emptyList(),
+    val blacklist: List<BlacklistEntry> = emptyList(),
+    val selectedIds: Set<Long> = emptySet(),
+    val undoBanner: PendingUndoBanner? = null,
+) {
+    val isSelectionMode: Boolean
+        get() = selectedIds.isNotEmpty()
+
+    val visibleBookmarks: List<BookmarkItem>
+        get() = if (selectedFolderId == null) {
+            bookmarks
+        } else {
+            bookmarks.filter { it.folderId == selectedFolderId }
+        }
+
+    fun visibleItemIds(): Set<Long> = when (selectedTab) {
+        LibraryTab.BOOKMARKS -> visibleBookmarks.mapTo(linkedSetOf()) { it.id }
+        LibraryTab.HISTORY -> history.mapTo(linkedSetOf()) { it.galleryId }
+        LibraryTab.DOWNLOADS -> downloads.mapTo(linkedSetOf()) { it.galleryId }
+        LibraryTab.BLACKLIST -> blacklist.mapTo(linkedSetOf()) { it.id }
+    }
+
+    val isAllVisibleSelected: Boolean
+        get() {
+            val visible = visibleItemIds()
+            return visible.isNotEmpty() && selectedIds.containsAll(visible)
+        }
+
+    fun toggleSelection(id: Long): LibraryUiState {
+        val next = if (id in selectedIds) selectedIds - id else selectedIds + id
+        return copy(selectedIds = next)
+    }
+
+    fun toggleSelectAllVisible(): LibraryUiState {
+        val visible = visibleItemIds()
+        val next = if (visible.isNotEmpty() && selectedIds.containsAll(visible)) {
+            emptySet()
+        } else {
+            visible
+        }
+        return copy(selectedIds = next)
+    }
+
+    fun pruneSelection(): LibraryUiState {
+        if (selectedIds.isEmpty()) return this
+        val visible = visibleItemIds()
+        val pruned = selectedIds.intersect(visible)
+        return if (pruned.size == selectedIds.size) this else copy(selectedIds = pruned)
+    }
+}
+
+sealed interface LibraryIntent {
+    data class SelectTab(val tab: LibraryTab) : LibraryIntent
+    data class SelectFolder(val folderId: Long?) : LibraryIntent
+    data class CreateFolder(val name: String) : LibraryIntent
+    data class DeleteFolder(val folderId: Long) : LibraryIntent
+    data class DeleteBookmark(val id: Long) : LibraryIntent
+    data class SearchBookmarkTarget(val item: BookmarkItem) : LibraryIntent
+    data class DeleteHistory(val galleryId: Long) : LibraryIntent
+    data object ClearAllHistory : LibraryIntent
+    data class PauseDownload(val galleryId: Long) : LibraryIntent
+    data class ResumeDownload(val galleryId: Long) : LibraryIntent
+    data class DeleteDownload(val galleryId: Long) : LibraryIntent
+    data class AddBlacklist(val type: BlacklistType, val value: String) : LibraryIntent
+    data class RemoveBlacklist(val id: Long) : LibraryIntent
+
+    data class ToggleSelection(val id: Long) : LibraryIntent
+    data object ToggleSelectAll : LibraryIntent
+    data object ClearSelection : LibraryIntent
+    data object DeleteSelected : LibraryIntent
+    data class MoveSelectedBookmarksToFolder(val targetFolderId: Long) : LibraryIntent
+    data class BookmarkSelectedHistoryToFolder(val targetFolderId: Long) : LibraryIntent
+    data object DownloadSelectedBookmarks : LibraryIntent
+    data object PauseSelectedDownloads : LibraryIntent
+    data object ResumeSelectedDownloads : LibraryIntent
+    data object UndoPendingDeletion : LibraryIntent
+}
+
+sealed interface LibraryEffect {
+    data object NavigateToExplore : LibraryEffect
+    data class ShowMessage(val message: String) : LibraryEffect
+}
+
+@HiltViewModel
+class LibraryViewModel @Inject constructor(
+    private val libraryRepository: LibraryRepository,
+    private val settingsRepository: SettingsRepository,
+    private val offlineStorageManager: OfflineStorageManager,
+    private val pendingDeletionCoordinator: PendingDeletionCoordinator,
+    private val searchSessionStore: SearchSessionStore,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(LibraryUiState())
+    val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<LibraryEffect>()
+    val effects: SharedFlow<LibraryEffect> = _effects.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            val restoredTab = settingsRepository.loadLastLibraryTab()?.let { name ->
+                LibraryTab.entries.firstOrNull { it.name == name }
+            } ?: LibraryTab.BOOKMARKS
+            val restoredFolderId = settingsRepository.loadLastLibraryFolderId()
+            _uiState.update {
+                it.copy(
+                    selectedTab = restoredTab,
+                    selectedFolderId = restoredFolderId,
+                )
+            }
+            libraryRepository.ensureDefaultFolder()
+            combine(
+                libraryRepository.observeFolders(),
+                libraryRepository.observeAllBookmarks(),
+                libraryRepository.observeReadingHistory(),
+                libraryRepository.observeOfflineGalleries(),
+                libraryRepository.observeBlacklist(),
+            ) { folders, bookmarks, history, downloads, blacklist ->
+                LibraryDataBundle(folders, bookmarks, history, downloads, blacklist)
+            }.combine(
+                combine(
+                    pendingDeletionCoordinator.pendingBookmarkIds,
+                    pendingDeletionCoordinator.pendingDownloadIds,
+                    pendingDeletionCoordinator.undoBanner,
+                ) { pendingBookmarks, pendingDownloads, undoBanner ->
+                    PendingDeletionBundle(pendingBookmarks, pendingDownloads, undoBanner)
+                },
+            ) { bundle, pending ->
+                bundle to pending
+            }.collect { (bundle, pending) ->
+                val validSelectedFolder = _uiState.value.selectedFolderId?.takeIf { id ->
+                    bundle.folders.any { it.id == id }
+                }
+                if (_uiState.value.selectedFolderId != null && validSelectedFolder == null) {
+                    settingsRepository.setLastLibraryFolderId(null)
+                }
+                val visibleBookmarks = bundle.bookmarks.filterNot { it.id in pending.bookmarkIds }
+                val visibleDownloads = bundle.downloads.filterNot { it.galleryId in pending.downloadIds }
+                _uiState.update { current ->
+                    current.copy(
+                        folders = bundle.folders,
+                        selectedFolderId = validSelectedFolder,
+                        bookmarks = visibleBookmarks,
+                        history = bundle.history,
+                        downloads = visibleDownloads,
+                        blacklist = bundle.blacklist,
+                        undoBanner = pending.undoBanner,
+                    ).pruneSelection()
+                }
+            }
+        }
+    }
+
+    fun onIntent(intent: LibraryIntent) {
+        when (intent) {
+            is LibraryIntent.SelectTab -> {
+                _uiState.update { it.copy(selectedTab = intent.tab, selectedIds = emptySet()) }
+                viewModelScope.launch { settingsRepository.setLastLibraryTab(intent.tab.name) }
+            }
+            is LibraryIntent.SelectFolder -> {
+                _uiState.update { it.copy(selectedFolderId = intent.folderId, selectedIds = emptySet()) }
+                viewModelScope.launch { settingsRepository.setLastLibraryFolderId(intent.folderId) }
+            }
+            is LibraryIntent.CreateFolder -> viewModelScope.launch {
+                val trimmed = intent.name.trim()
+                if (trimmed.isNotEmpty()) libraryRepository.createFolder(trimmed)
+            }
+            is LibraryIntent.DeleteFolder -> viewModelScope.launch {
+                libraryRepository.deleteFolder(intent.folderId)
+                if (_uiState.value.selectedFolderId == intent.folderId) {
+                    settingsRepository.setLastLibraryFolderId(null)
+                    _uiState.update { it.copy(selectedFolderId = null, selectedIds = emptySet()) }
+                }
+            }
+            is LibraryIntent.DeleteBookmark -> {
+                pendingDeletionCoordinator.scheduleBookmarkDeletion(setOf(intent.id))
+            }
+            is LibraryIntent.SearchBookmarkTarget -> {
+                if (intent.item.type == BookmarkType.ARTIST || intent.item.type == BookmarkType.TAG) {
+                    searchSessionStore.searchSingleTag(intent.item.targetKey, intent.item.title)
+                    viewModelScope.launch { _effects.emit(LibraryEffect.NavigateToExplore) }
+                }
+            }
+            is LibraryIntent.DeleteHistory -> viewModelScope.launch {
+                libraryRepository.deleteHistoryItem(intent.galleryId)
+            }
+            LibraryIntent.ClearAllHistory -> viewModelScope.launch {
+                libraryRepository.clearReadingHistory()
+                _uiState.update { it.copy(selectedIds = emptySet()) }
+                _effects.emit(LibraryEffect.ShowMessage("읽기 기록을 모두 삭제했습니다."))
+            }
+            is LibraryIntent.PauseDownload -> viewModelScope.launch {
+                offlineStorageManager.pauseDownload(intent.galleryId)
+            }
+            is LibraryIntent.ResumeDownload -> offlineStorageManager.enqueueDownload(intent.galleryId)
+            is LibraryIntent.DeleteDownload -> {
+                val activeIds = _uiState.value.downloads
+                    .filter {
+                        it.galleryId == intent.galleryId &&
+                            (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED)
+                    }
+                    .map { it.galleryId }
+                    .toSet()
+                pendingDeletionCoordinator.scheduleDownloadDeletion(
+                    galleryIds = setOf(intent.galleryId),
+                    activeDownloadIds = activeIds,
+                )
+            }
+            is LibraryIntent.AddBlacklist -> viewModelScope.launch {
+                libraryRepository.addToBlacklist(intent.type, intent.value)
+            }
+            is LibraryIntent.RemoveBlacklist -> viewModelScope.launch {
+                libraryRepository.removeBlacklistById(intent.id)
+            }
+            is LibraryIntent.ToggleSelection -> {
+                _uiState.update { it.toggleSelection(intent.id) }
+            }
+            LibraryIntent.ToggleSelectAll -> {
+                _uiState.update { it.toggleSelectAllVisible() }
+            }
+            LibraryIntent.ClearSelection -> {
+                _uiState.update { it.copy(selectedIds = emptySet()) }
+            }
+            LibraryIntent.DeleteSelected -> deleteSelectedItems()
+            is LibraryIntent.MoveSelectedBookmarksToFolder -> moveSelectedBookmarks(intent.targetFolderId)
+            is LibraryIntent.BookmarkSelectedHistoryToFolder -> bookmarkSelectedHistory(intent.targetFolderId)
+            LibraryIntent.DownloadSelectedBookmarks -> downloadSelectedBookmarks()
+            LibraryIntent.PauseSelectedDownloads -> pauseSelectedDownloads()
+            LibraryIntent.ResumeSelectedDownloads -> resumeSelectedDownloads()
+            LibraryIntent.UndoPendingDeletion -> {
+                if (pendingDeletionCoordinator.undo()) {
+                    viewModelScope.launch { _effects.emit(LibraryEffect.ShowMessage("삭제를 되돌렸습니다.")) }
+                }
+            }
+        }
+    }
+
+    private fun deleteSelectedItems() {
+        val state = _uiState.value
+        val ids = state.selectedIds
+        if (ids.isEmpty()) return
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        when (state.selectedTab) {
+            LibraryTab.BOOKMARKS -> {
+                pendingDeletionCoordinator.scheduleBookmarkDeletion(ids)
+            }
+            LibraryTab.HISTORY -> viewModelScope.launch {
+                libraryRepository.deleteHistoryItems(ids)
+                _effects.emit(LibraryEffect.ShowMessage("읽기 기록 ${ids.size}건을 삭제했습니다."))
+            }
+            LibraryTab.DOWNLOADS -> {
+                val activeIds = state.downloads
+                    .filter {
+                        it.galleryId in ids &&
+                            (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED)
+                    }
+                    .map { it.galleryId }
+                    .toSet()
+                pendingDeletionCoordinator.scheduleDownloadDeletion(
+                    galleryIds = ids,
+                    activeDownloadIds = activeIds,
+                )
+            }
+            LibraryTab.BLACKLIST -> viewModelScope.launch {
+                libraryRepository.removeBlacklistByIds(ids)
+                _effects.emit(LibraryEffect.ShowMessage("차단 항목 ${ids.size}건을 해제했습니다."))
+            }
+        }
+    }
+
+    private fun moveSelectedBookmarks(targetFolderId: Long) {
+        val state = _uiState.value
+        val ids = state.selectedIds
+        if (ids.isEmpty()) return
+        val targetName = state.folders.firstOrNull { it.id == targetFolderId }?.name.orEmpty()
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        viewModelScope.launch {
+            val moved = libraryRepository.moveBookmarksToFolder(ids, targetFolderId)
+            val message = if (moved > 0) {
+                if (targetName.isNotBlank()) {
+                    "${moved}건을 '${targetName}' 폴더로 이동했습니다."
+                } else {
+                    "${moved}건을 이동했습니다."
+                }
+            } else {
+                "이미 선택한 폴더에 있는 항목입니다."
+            }
+            _effects.emit(LibraryEffect.ShowMessage(message))
+        }
+    }
+
+    private fun bookmarkSelectedHistory(targetFolderId: Long) {
+        val state = _uiState.value
+        val selected = state.history.filter { it.galleryId in state.selectedIds }
+        if (selected.isEmpty()) return
+        val targetName = state.folders.firstOrNull { it.id == targetFolderId }?.name.orEmpty()
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        viewModelScope.launch {
+            val added = libraryRepository.addHistoryItemsToBookmarkFolder(targetFolderId, selected)
+            val message = if (targetName.isNotBlank()) {
+                "${added}건을 '${targetName}' 폴더에 북마크했습니다."
+            } else {
+                "${added}건을 북마크에 추가했습니다."
+            }
+            _effects.emit(LibraryEffect.ShowMessage(message))
+        }
+    }
+
+    private fun downloadSelectedBookmarks() {
+        val state = _uiState.value
+        val galleryIds = state.visibleBookmarks
+            .filter { it.id in state.selectedIds && it.type == BookmarkType.GALLERY }
+            .mapNotNull { it.galleryId }
+            .distinct()
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        if (galleryIds.isEmpty()) {
+            viewModelScope.launch {
+                _effects.emit(LibraryEffect.ShowMessage("다운로드할 수 있는 작품 북마크가 없습니다."))
+            }
+            return
+        }
+        galleryIds.forEach { offlineStorageManager.enqueueDownload(it) }
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("작품 ${galleryIds.size}건의 다운로드를 시작했습니다."))
+        }
+    }
+
+    private fun pauseSelectedDownloads() {
+        val state = _uiState.value
+        val targets = state.downloads
+            .filter {
+                it.galleryId in state.selectedIds &&
+                    (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED)
+            }
+            .map { it.galleryId }
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            targets.forEach { offlineStorageManager.pauseDownload(it) }
+            _effects.emit(LibraryEffect.ShowMessage("다운로드 ${targets.size}건을 일시정지했습니다."))
+        }
+    }
+
+    private fun resumeSelectedDownloads() {
+        val state = _uiState.value
+        val targets = state.downloads
+            .filter {
+                it.galleryId in state.selectedIds &&
+                    (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED)
+            }
+            .map { it.galleryId }
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+        if (targets.isEmpty()) return
+        targets.forEach { offlineStorageManager.enqueueDownload(it) }
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("다운로드 ${targets.size}건을 재개했습니다."))
+        }
+    }
+
+    private data class LibraryDataBundle(
+        val folders: List<BookmarkFolder>,
+        val bookmarks: List<BookmarkItem>,
+        val history: List<ReadingHistoryItem>,
+        val downloads: List<OfflineGallerySummary>,
+        val blacklist: List<BlacklistEntry>,
+    )
+
+    private data class PendingDeletionBundle(
+        val bookmarkIds: Set<Long>,
+        val downloadIds: Set<Long>,
+        val undoBanner: PendingUndoBanner?,
+    )
+}
