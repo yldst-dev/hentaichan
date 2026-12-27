@@ -137,3 +137,16 @@ data class TagDictionaryFtsEntity(
     @ColumnInfo(name = "ko_name") val koName: String,
     @ColumnInfo(name = "zh_name") val zhName: String,
 )
+
+@Entity(
+    tableName = "page_translations",
+    primaryKeys = ["gallery_id", "page_index", "model_signature"],
+    indices = [Index(value = ["gallery_id"])],
+)
+data class PageTranslationEntity(
+    @ColumnInfo(name = "gallery_id") val galleryId: Long,
+    @ColumnInfo(name = "page_index") val pageIndex: Int,
+    @ColumnInfo(name = "model_signature") val modelSignature: String,
+    @ColumnInfo(name = "blocks_json") val blocksJson: String,
+    @ColumnInfo(name = "updated_at_millis") val updatedAtMillis: Long,
+)

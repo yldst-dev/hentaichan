@@ -1,6 +1,7 @@
 package com.hentaichan.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil3.ImageLoader
@@ -14,6 +15,7 @@ import com.hentaichan.app.data.remote.network.BypassConfigProvider
 import com.hentaichan.app.data.remote.network.ImageOkHttpClient
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.data.worker.OfflineStorageManager
 import com.hentaichan.app.presentation.common.SearchSessionStore
 import dagger.hilt.android.HiltAndroidApp
@@ -53,6 +55,9 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
     @Inject
     lateinit var offlineStorageManager: OfflineStorageManager
 
+    @Inject
+    lateinit var translationOrchestrator: MangaTranslationOrchestrator
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -74,6 +79,15 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
                 val maxConcurrent = config.maxConcurrentImageDownloads.coerceIn(1, 12)
                 imageOkHttpClient.dispatcher.maxRequestsPerHost = maxConcurrent
                 imageOkHttpClient.dispatcher.maxRequests = maxConcurrent * 2
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            if (::translationOrchestrator.isInitialized) {
+                translationOrchestrator.releaseMemory()
             }
         }
     }

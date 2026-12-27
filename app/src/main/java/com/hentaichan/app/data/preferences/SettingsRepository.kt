@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,6 +22,8 @@ import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.SavedExploreQuery
 import com.hentaichan.app.domain.model.SavedExploreQueryCodec
 import com.hentaichan.app.domain.security.PinHasher
+import com.hentaichan.app.domain.translation.LocalModelProfile
+import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.update.AppUpdateSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -71,6 +74,12 @@ class SettingsRepository @Inject constructor(
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val ENABLED_MASTER_FILTERS = stringSetPreferencesKey("enabled_master_filters")
         val TAG_SEED_VERSION = intPreferencesKey("tag_seed_version")
+
+        val TRANSLATION_MODEL_PROFILE = stringPreferencesKey("translation_model_profile")
+        val TRANSLATION_CUSTOM_MODEL_NAME = stringPreferencesKey("translation_custom_model_name")
+        val TRANSLATION_AUTO_PREFETCH = booleanPreferencesKey("translation_auto_prefetch")
+        val TRANSLATION_CONFIDENCE = floatPreferencesKey("translation_confidence")
+        val TRANSLATION_THREADS = intPreferencesKey("translation_threads")
     }
 
     val bypassConfig: Flow<NetworkBypassConfig> = context.settingsDataStore.data.map { prefs ->
@@ -132,6 +141,18 @@ class SettingsRepository @Inject constructor(
     val enabledMasterFilters: Flow<Set<MasterFilterPreset>> = context.settingsDataStore.data.map { prefs ->
         val rawNames = prefs[Keys.ENABLED_MASTER_FILTERS].orEmpty()
         rawNames.mapNotNull { name -> MasterFilterPreset.entries.firstOrNull { it.name == name } }.toSet()
+    }
+
+    val localTranslationSettings: Flow<LocalTranslationSettings> = context.settingsDataStore.data.map { prefs ->
+        LocalTranslationSettings(
+            selectedProfile = prefs[Keys.TRANSLATION_MODEL_PROFILE]?.let { name ->
+                LocalModelProfile.entries.firstOrNull { it.name == name }
+            } ?: LocalModelProfile.QWEN3_1_7B,
+            customModelDisplayName = prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME].orEmpty(),
+            autoPrefetchNextPages = prefs[Keys.TRANSLATION_AUTO_PREFETCH] ?: true,
+            confidenceThreshold = (prefs[Keys.TRANSLATION_CONFIDENCE] ?: 0.28f).coerceIn(0.15f, 0.70f),
+            threadCount = (prefs[Keys.TRANSLATION_THREADS] ?: 4).coerceIn(2, 8),
+        )
     }
 
     suspend fun syncBypassConfigOnStartup() {
@@ -286,5 +307,19 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setTagSeedVersion(version: Int) {
         context.settingsDataStore.edit { it[Keys.TAG_SEED_VERSION] = version }
+    }
+
+    suspend fun updateLocalTranslationSettings(
+        transform: (LocalTranslationSettings) -> LocalTranslationSettings,
+    ) {
+        val current = localTranslationSettings.first()
+        val updated = transform(current)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TRANSLATION_MODEL_PROFILE] = updated.selectedProfile.name
+            prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME] = updated.customModelDisplayName.trim()
+            prefs[Keys.TRANSLATION_AUTO_PREFETCH] = updated.autoPrefetchNextPages
+            prefs[Keys.TRANSLATION_CONFIDENCE] = updated.confidenceThreshold.coerceIn(0.15f, 0.70f)
+            prefs[Keys.TRANSLATION_THREADS] = updated.threadCount.coerceIn(2, 8)
+        }
     }
 }

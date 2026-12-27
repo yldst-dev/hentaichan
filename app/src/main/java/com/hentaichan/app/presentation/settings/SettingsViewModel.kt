@@ -8,6 +8,8 @@ import com.hentaichan.app.BuildConfig
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.translation.LocalModelManager
+import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.data.update.AppUpdateChecker
 import com.hentaichan.app.data.worker.OfflineStorageManager
 import com.hentaichan.app.domain.model.DohProvider
@@ -17,6 +19,10 @@ import com.hentaichan.app.domain.model.PrivacySettings
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.ReaderSettings
+import com.hentaichan.app.domain.translation.LocalModelProfile
+import com.hentaichan.app.domain.translation.LocalTranslationCatalog
+import com.hentaichan.app.domain.translation.LocalTranslationSettings
+import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.AppUpdateSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -47,6 +53,12 @@ data class SettingsUiState(
     val updateStatusMessage: String? = null,
     val tagDictionaryCount: Int = 0,
     val isSyncingTags: Boolean = false,
+    val translationSettings: LocalTranslationSettings = LocalTranslationSettings(),
+    val translationInstallStatus: ModelInstallStatus = ModelInstallStatus.NotInstalled(
+        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_1_7B),
+    ),
+    val translationCachedPages: Int = 0,
+    val isImportingCustomModel: Boolean = false,
 )
 
 sealed interface SettingsIntent {
@@ -80,6 +92,16 @@ sealed interface SettingsIntent {
     data class ToggleHaptics(val enabled: Boolean) : SettingsIntent
     data class ToggleMasterFilter(val preset: MasterFilterPreset) : SettingsIntent
     data class SetAllMasterFilters(val enabled: Boolean) : SettingsIntent
+
+    data class SelectTranslationProfile(val profile: LocalModelProfile) : SettingsIntent
+    data object StartTranslationModelDownload : SettingsIntent
+    data object CancelTranslationModelDownload : SettingsIntent
+    data object DeleteTranslationModels : SettingsIntent
+    data class ImportCustomGgufUri(val uri: Uri) : SettingsIntent
+    data class ToggleTranslationPrefetch(val enabled: Boolean) : SettingsIntent
+    data class SetTranslationThreads(val threads: Int) : SettingsIntent
+    data class SetTranslationConfidence(val confidence: Float) : SettingsIntent
+    data object ClearTranslationCache : SettingsIntent
 }
 
 sealed interface SettingsEffect {
@@ -94,6 +116,8 @@ class SettingsViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val offlineStorageManager: OfflineStorageManager,
     private val appUpdateChecker: AppUpdateChecker,
+    private val localModelManager: LocalModelManager,
+    private val translationOrchestrator: MangaTranslationOrchestrator,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -130,6 +154,23 @@ class SettingsViewModel @Inject constructor(
                 )
             }.collect { state ->
                 _uiState.value = state
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                settingsRepository.localTranslationSettings,
+                localModelManager.installStatus,
+                translationOrchestrator.observeCachedPageCount(),
+            ) { transSettings, installStatus, cachedCount ->
+                Triple(transSettings, installStatus, cachedCount)
+            }.collect { (transSettings, installStatus, cachedCount) ->
+                _uiState.update { current ->
+                    current.copy(
+                        translationSettings = transSettings,
+                        translationInstallStatus = installStatus,
+                        translationCachedPages = cachedCount,
+                    )
+                }
             }
         }
     }
@@ -266,6 +307,52 @@ class SettingsViewModel @Inject constructor(
             }
             is SettingsIntent.SetAllMasterFilters -> viewModelScope.launch {
                 settingsRepository.setAllMasterFilters(intent.enabled)
+            }
+            is SettingsIntent.SelectTranslationProfile -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(selectedProfile = intent.profile)
+                }
+            }
+            SettingsIntent.StartTranslationModelDownload -> {
+                localModelManager.startDownload(_uiState.value.translationSettings.selectedProfile)
+            }
+            SettingsIntent.CancelTranslationModelDownload -> {
+                localModelManager.cancelDownload()
+            }
+            SettingsIntent.DeleteTranslationModels -> viewModelScope.launch {
+                translationOrchestrator.releaseMemory()
+                localModelManager.deleteAllModels()
+                _effects.emit(SettingsEffect.ShowMessage("설치된 로컬 번역 모델을 모두 삭제했습니다."))
+            }
+            is SettingsIntent.ImportCustomGgufUri -> viewModelScope.launch {
+                _uiState.update { it.copy(isImportingCustomModel = true) }
+                localModelManager.importCustomGguf(intent.uri)
+                    .onSuccess { name ->
+                        _effects.emit(SettingsEffect.ShowMessage("사용자 모델 불러오기 완료: $name"))
+                    }
+                    .onFailure { e ->
+                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "GGUF 모델을 불러오지 못했습니다."))
+                    }
+                _uiState.update { it.copy(isImportingCustomModel = false) }
+            }
+            is SettingsIntent.ToggleTranslationPrefetch -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(autoPrefetchNextPages = intent.enabled)
+                }
+            }
+            is SettingsIntent.SetTranslationThreads -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(threadCount = intent.threads)
+                }
+            }
+            is SettingsIntent.SetTranslationConfidence -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(confidenceThreshold = intent.confidence)
+                }
+            }
+            SettingsIntent.ClearTranslationCache -> viewModelScope.launch {
+                translationOrchestrator.clearCache()
+                _effects.emit(SettingsEffect.ShowMessage("저장된 로컬 번역 캐시를 모두 비웠습니다."))
             }
         }
     }

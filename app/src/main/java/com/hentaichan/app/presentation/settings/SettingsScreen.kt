@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterAltOff
@@ -38,6 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,10 +70,13 @@ import com.hentaichan.app.domain.model.DohProvider
 import com.hentaichan.app.domain.model.MasterFilterPreset
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.LocalModelProfile
+import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
 import com.hentaichan.app.presentation.common.ShadowlessSnackbar
+import com.hentaichan.app.presentation.common.formatByteSize
 import com.hentaichan.app.presentation.common.shortKoreanLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import java.text.SimpleDateFormat
@@ -103,6 +108,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onIntent(SettingsIntent.ImportBackupFromUri(uri))
+        }
+    }
+
+    val ggufImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(SettingsIntent.ImportCustomGgufUri(uri))
         }
     }
 
@@ -292,6 +305,214 @@ fun SettingsScreen(
                     elevation = ShadowlessDefaults.buttonElevation(),
                 ) {
                     Text(if (uiState.isSyncingTags) "동기화 중..." else "원격 태그 사전 갱신 (/js/data.js)")
+                }
+            }
+
+            SettingsSectionCard(title = "로컬 만화 번역 (온디바이스 AI)", icon = Icons.Rounded.AutoAwesome) {
+                Text(
+                    text = "RT-DETR 말풍선 탐지(11MB) + CharSpot 만화 OCR(13MB) + Qwen3 로컬 LLM으로 100% 기기 내에서 번역합니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Text("번역 모델 프로파일", style = MaterialTheme.typography.labelLarge)
+                ExpressiveConnectedToggleGroup(
+                    options = LocalModelProfile.entries,
+                    selected = uiState.translationSettings.selectedProfile,
+                    labelProvider = { it.displayName },
+                    onSelect = { viewModel.onIntent(SettingsIntent.SelectTranslationProfile(it)) },
+                )
+
+                Text(
+                    text = uiState.translationSettings.selectedProfile.description,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                when (val status = uiState.translationInstallStatus) {
+                    is ModelInstallStatus.Ready -> {
+                        val modelLabel = if (status.profile == LocalModelProfile.CUSTOM_GGUF && status.customModelName.isNotBlank()) {
+                            "${status.customModelName} (${formatByteSize(status.installedBytes)})"
+                        } else {
+                            "${status.profile.displayName} 준비 완료 · ${formatByteSize(status.installedBytes)}"
+                        }
+                        Surface(
+                            shape = ExpressiveShapeTokens.Pill,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Text(
+                                text = modelLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    is ModelInstallStatus.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "${status.currentLabel} · ${(status.progress * 100f).toInt()}% (${formatByteSize(status.downloadedBytes)} / ${formatByteSize(status.totalBytes)})",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            LinearProgressIndicator(
+                                progress = { status.progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    is ModelInstallStatus.NotInstalled -> {
+                        val msg = if (status.missingCustomModel && status.missingBytes == 0L) {
+                            "탐지·OCR 준비 완료 — 아래에서 GGUF 모델 파일을 선택해 주세요."
+                        } else {
+                            "미설치 · 다운로드 필요 용량 ${formatByteSize(status.missingBytes)}"
+                        }
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    is ModelInstallStatus.Error -> {
+                        Text(
+                            text = status.message,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (uiState.translationInstallStatus is ModelInstallStatus.Downloading) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tick()
+                                viewModel.onIntent(SettingsIntent.CancelTranslationModelDownload)
+                            },
+                            shape = ExpressiveShapeTokens.Pill,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("다운로드 취소")
+                        }
+                    } else if (uiState.translationInstallStatus !is ModelInstallStatus.Ready) {
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                viewModel.onIntent(SettingsIntent.StartTranslationModelDownload)
+                            },
+                            shape = ExpressiveShapeTokens.Pill,
+                            elevation = ShadowlessDefaults.buttonElevation(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("모델 다운로드")
+                        }
+                    }
+                    if (uiState.translationSettings.selectedProfile == LocalModelProfile.CUSTOM_GGUF) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.click()
+                                ggufImportLauncher.launch(arrayOf("*/*"))
+                            },
+                            enabled = !uiState.isImportingCustomModel,
+                            shape = ExpressiveShapeTokens.Pill,
+                            elevation = ShadowlessDefaults.buttonElevation(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (uiState.isImportingCustomModel) "복사 중..." else "GGUF 불러오기")
+                        }
+                    }
+                    if (uiState.translationInstallStatus is ModelInstallStatus.Ready) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.reject()
+                                viewModel.onIntent(SettingsIntent.DeleteTranslationModels)
+                            },
+                            shape = ExpressiveShapeTokens.Pill,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("모델 삭제", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                SettingsSwitchRow(
+                    title = "다음 1~2페이지 백그라운드 선번역",
+                    subtitle = "현재 페이지를 읽는 동안 다음 페이지를 미리 번역해 대기 시간을 줄입니다.",
+                    checked = uiState.translationSettings.autoPrefetchNextPages,
+                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleTranslationPrefetch(it)) },
+                )
+
+                val threadSliderState = rememberSliderState(
+                    uiState.translationSettings.threadCount.toFloat(),
+                    3,
+                    2f..6f,
+                )
+                LaunchedEffect(uiState.translationSettings.threadCount) {
+                    val target = uiState.translationSettings.threadCount.toFloat()
+                    if (threadSliderState.value != target) threadSliderState.value = target
+                }
+                Column {
+                    Text(
+                        text = "CPU 추론 스레드 수: ${uiState.translationSettings.threadCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Slider(
+                        state = threadSliderState,
+                        onValueChange = {
+                            val next = it.roundToInt()
+                            if (next != uiState.translationSettings.threadCount) haptics.segmentTick()
+                            threadSliderState.value = it
+                            viewModel.onIntent(SettingsIntent.SetTranslationThreads(next))
+                        },
+                    )
+                }
+
+                val confSliderState = rememberSliderState(
+                    uiState.translationSettings.confidenceThreshold,
+                    8,
+                    0.15f..0.60f,
+                )
+                LaunchedEffect(uiState.translationSettings.confidenceThreshold) {
+                    val target = uiState.translationSettings.confidenceThreshold
+                    if (kotlin.math.abs(confSliderState.value - target) > 0.005f) {
+                        confSliderState.value = target
+                    }
+                }
+                Column {
+                    Text(
+                        text = "말풍선 탐지 임계값: ${String.format(Locale.US, "%.2f", uiState.translationSettings.confidenceThreshold)}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Slider(
+                        state = confSliderState,
+                        onValueChange = {
+                            val rounded = (it * 20f).roundToInt() / 20f
+                            if (kotlin.math.abs(rounded - uiState.translationSettings.confidenceThreshold) > 0.005f) {
+                                haptics.segmentTick()
+                            }
+                            confSliderState.value = it
+                            viewModel.onIntent(SettingsIntent.SetTranslationConfidence(rounded))
+                        },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "번역 캐시: %,d페이지 저장됨".format(uiState.translationCachedPages),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            viewModel.onIntent(SettingsIntent.ClearTranslationCache)
+                        },
+                        enabled = uiState.translationCachedPages > 0,
+                    ) {
+                        Text("캐시 비우기")
+                    }
                 }
             }
 

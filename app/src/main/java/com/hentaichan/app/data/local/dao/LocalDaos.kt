@@ -10,6 +10,7 @@ import com.hentaichan.app.data.local.entity.BookmarkEntity
 import com.hentaichan.app.data.local.entity.BookmarkFolderEntity
 import com.hentaichan.app.data.local.entity.OfflineGalleryEntity
 import com.hentaichan.app.data.local.entity.OfflinePageEntity
+import com.hentaichan.app.data.local.entity.PageTranslationEntity
 import com.hentaichan.app.data.local.entity.ReadingHistoryEntity
 import com.hentaichan.app.data.local.entity.SearchHistoryEntity
 import com.hentaichan.app.data.local.entity.TagDictionaryEntity
@@ -200,4 +201,37 @@ interface TagDictionaryDao {
         clearAll()
         entries.chunked(500).forEach { insertAll(it) }
     }
+}
+
+@Dao
+interface PageTranslationDao {
+    @Query(
+        """
+        SELECT * FROM page_translations
+        WHERE gallery_id = :galleryId
+          AND page_index = :pageIndex
+          AND model_signature = :modelSignature
+        LIMIT 1
+        """
+    )
+    suspend fun get(
+        galleryId: Long,
+        pageIndex: Int,
+        modelSignature: String,
+    ): PageTranslationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PageTranslationEntity)
+
+    @Query("DELETE FROM page_translations WHERE gallery_id = :galleryId AND page_index = :pageIndex")
+    suspend fun deletePage(galleryId: Long, pageIndex: Int)
+
+    @Query("DELETE FROM page_translations WHERE gallery_id = :galleryId")
+    suspend fun deleteGallery(galleryId: Long)
+
+    @Query("DELETE FROM page_translations")
+    suspend fun clearAll()
+
+    @Query("SELECT COUNT(*) FROM page_translations")
+    fun observeCount(): Flow<Int>
 }

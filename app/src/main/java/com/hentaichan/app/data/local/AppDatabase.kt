@@ -6,12 +6,14 @@ import com.hentaichan.app.data.local.dao.BlacklistDao
 import com.hentaichan.app.data.local.dao.BookmarkDao
 import com.hentaichan.app.data.local.dao.HistoryDao
 import com.hentaichan.app.data.local.dao.OfflineGalleryDao
+import com.hentaichan.app.data.local.dao.PageTranslationDao
 import com.hentaichan.app.data.local.dao.TagDictionaryDao
 import com.hentaichan.app.data.local.entity.BlacklistEntity
 import com.hentaichan.app.data.local.entity.BookmarkEntity
 import com.hentaichan.app.data.local.entity.BookmarkFolderEntity
 import com.hentaichan.app.data.local.entity.OfflineGalleryEntity
 import com.hentaichan.app.data.local.entity.OfflinePageEntity
+import com.hentaichan.app.data.local.entity.PageTranslationEntity
 import com.hentaichan.app.data.local.entity.ReadingHistoryEntity
 import com.hentaichan.app.data.local.entity.SearchHistoryEntity
 import com.hentaichan.app.data.local.entity.TagDictionaryEntity
@@ -28,8 +30,9 @@ import com.hentaichan.app.data.local.entity.TagDictionaryFtsEntity
         OfflinePageEntity::class,
         TagDictionaryEntity::class,
         TagDictionaryFtsEntity::class,
+        PageTranslationEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -38,4 +41,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun blacklistDao(): BlacklistDao
     abstract fun offlineGalleryDao(): OfflineGalleryDao
     abstract fun tagDictionaryDao(): TagDictionaryDao
+    abstract fun pageTranslationDao(): PageTranslationDao
 }

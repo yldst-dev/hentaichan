@@ -6,13 +6,22 @@ import androidx.lifecycle.viewModelScope
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.translation.LocalModelManager
+import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.domain.model.GalleryDetail
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.ServerConfig
+import com.hentaichan.app.domain.translation.LocalModelProfile
+import com.hentaichan.app.domain.translation.LocalTranslationCatalog
+import com.hentaichan.app.domain.translation.LocalTranslationSettings
+import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.PageTranslationStatus
 import com.hentaichan.app.domain.viewer.PageSlot
 import com.hentaichan.app.domain.viewer.SpreadLayoutCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +42,14 @@ data class ViewerUiState(
     val isOfflineSource: Boolean = false,
     val thumbServerUrl: String = ServerConfig.DEFAULT_THUMB_SERVER_URL,
     val errorMessage: String? = null,
+    val isTranslationEnabled: Boolean = false,
+    val isPeekingOriginal: Boolean = false,
+    val translationSettings: LocalTranslationSettings = LocalTranslationSettings(),
+    val modelInstallStatus: ModelInstallStatus = ModelInstallStatus.NotInstalled(
+        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_1_7B),
+    ),
+    val pageTranslations: Map<Int, PageTranslationStatus> = emptyMap(),
+    val isModelSetupSheetOpen: Boolean = false,
 )
 
 sealed interface ViewerIntent {
@@ -43,6 +60,13 @@ sealed interface ViewerIntent {
     data object ToggleAutoCrop : ViewerIntent
     data object ToggleInvertTapZones : ViewerIntent
     data object ToggleVolumeKeys : ViewerIntent
+    data object ToggleTranslation : ViewerIntent
+    data object RetranslateCurrentPage : ViewerIntent
+    data class SetPeekingOriginal(val peeking: Boolean) : ViewerIntent
+    data object DismissModelSetupSheet : ViewerIntent
+    data class SelectTranslationProfile(val profile: LocalModelProfile) : ViewerIntent
+    data object StartModelDownload : ViewerIntent
+    data object CancelModelDownload : ViewerIntent
 }
 
 @HiltViewModel
@@ -51,6 +75,8 @@ class ViewerViewModel @Inject constructor(
     private val galleryRepository: GalleryRepository,
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
+    private val localModelManager: LocalModelManager,
+    private val translationOrchestrator: MangaTranslationOrchestrator,
     val volumeKeyDispatcher: VolumeKeyDispatcher,
 ) : ViewModel() {
 
@@ -65,8 +91,12 @@ class ViewerViewModel @Inject constructor(
     )
     val uiState: StateFlow<ViewerUiState> = _uiState.asStateFlow()
 
+    private var galleryTagHintsKorean: List<String> = emptyList()
+    private var translationQueueJob: Job? = null
+
     init {
         observeReaderSettings()
+        observeTranslationState()
         loadGallery()
     }
 
@@ -75,6 +105,43 @@ class ViewerViewModel @Inject constructor(
             settingsRepository.readerSettings.collect { settings ->
                 volumeKeyDispatcher.isVolumeNavigationEnabled = settings.volumeKeyNavigation
                 _uiState.update { it.copy(readerSettings = settings) }
+            }
+        }
+    }
+
+    private fun observeTranslationState() {
+        viewModelScope.launch {
+            settingsRepository.localTranslationSettings.collect { settings ->
+                val prevSignature = _uiState.value.translationSettings.modelSignature()
+                val changed = prevSignature != settings.modelSignature()
+                _uiState.update { state ->
+                    state.copy(
+                        translationSettings = settings,
+                        pageTranslations = if (changed) emptyMap() else state.pageTranslations,
+                    )
+                }
+                if (changed && _uiState.value.isTranslationEnabled) {
+                    scheduleTranslationForCurrentPage()
+                }
+            }
+        }
+        viewModelScope.launch {
+            localModelManager.installStatus.collect { status ->
+                val wasSetupOpen = _uiState.value.isModelSetupSheetOpen
+                _uiState.update { state ->
+                    state.copy(
+                        modelInstallStatus = status,
+                        isModelSetupSheetOpen = if (status is ModelInstallStatus.Ready) false else state.isModelSetupSheetOpen,
+                        isTranslationEnabled = if (wasSetupOpen && status is ModelInstallStatus.Ready) {
+                            true
+                        } else {
+                            state.isTranslationEnabled
+                        },
+                    )
+                }
+                if (wasSetupOpen && status is ModelInstallStatus.Ready) {
+                    scheduleTranslationForCurrentPage()
+                }
             }
         }
     }
@@ -99,6 +166,13 @@ class ViewerViewModel @Inject constructor(
                     doublePageEnabled = settings.defaultReadMode == ReadMode.DOUBLE_PAGE,
                 )
                 val isOffline = detail.pages.firstOrNull()?.image?.url?.startsWith("file://") == true
+                val hintCanonicals = detail.gallery.tags
+                    .filter { it.namespace in HINT_NAMESPACES }
+                    .map { it.canonical }
+                galleryTagHintsKorean = runCatching {
+                    galleryRepository.localizeTags(hintCanonicals).values.distinct().take(10)
+                }.getOrDefault(emptyList())
+
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -131,8 +205,11 @@ class ViewerViewModel @Inject constructor(
                 val detail = _uiState.value.detail ?: return
                 val clamped = intent.pageIndex.coerceIn(0, (detail.pages.size - 1).coerceAtLeast(0))
                 if (clamped != _uiState.value.currentPageIndex) {
-                    _uiState.update { it.copy(currentPageIndex = clamped) }
+                    _uiState.update { it.copy(currentPageIndex = clamped, isPeekingOriginal = false) }
                     persistReadingProgress(detail, clamped, _uiState.value.thumbServerUrl)
+                    if (_uiState.value.isTranslationEnabled) {
+                        scheduleTranslationForCurrentPage()
+                    }
                 }
             }
             is ViewerIntent.SelectReadMode -> {
@@ -163,6 +240,135 @@ class ViewerViewModel @Inject constructor(
                     settingsRepository.updateReaderSettings { it.copy(volumeKeyNavigation = !it.volumeKeyNavigation) }
                 }
             }
+            ViewerIntent.ToggleTranslation -> handleToggleTranslation()
+            ViewerIntent.RetranslateCurrentPage -> {
+                if (_uiState.value.isTranslationEnabled) {
+                    scheduleTranslationForCurrentPage(forceRefreshCurrent = true)
+                }
+            }
+            is ViewerIntent.SetPeekingOriginal -> {
+                _uiState.update { it.copy(isPeekingOriginal = intent.peeking) }
+            }
+            ViewerIntent.DismissModelSetupSheet -> {
+                _uiState.update { it.copy(isModelSetupSheetOpen = false) }
+            }
+            is ViewerIntent.SelectTranslationProfile -> {
+                viewModelScope.launch {
+                    settingsRepository.updateLocalTranslationSettings {
+                        it.copy(selectedProfile = intent.profile)
+                    }
+                }
+            }
+            ViewerIntent.StartModelDownload -> {
+                localModelManager.startDownload(_uiState.value.translationSettings.selectedProfile)
+            }
+            ViewerIntent.CancelModelDownload -> {
+                localModelManager.cancelDownload()
+            }
+        }
+    }
+
+    private fun handleToggleTranslation() {
+        val state = _uiState.value
+        if (state.isTranslationEnabled) {
+            translationQueueJob?.cancel()
+            _uiState.update { it.copy(isTranslationEnabled = false, isPeekingOriginal = false) }
+            return
+        }
+        val profile = state.translationSettings.selectedProfile
+        if (!localModelManager.isProfileReady(profile)) {
+            _uiState.update { it.copy(isModelSetupSheetOpen = true) }
+            return
+        }
+        _uiState.update { it.copy(isTranslationEnabled = true, isPeekingOriginal = false) }
+        scheduleTranslationForCurrentPage()
+    }
+
+    private fun scheduleTranslationForCurrentPage(forceRefreshCurrent: Boolean = false) {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        if (!state.isTranslationEnabled || detail.pages.isEmpty()) return
+
+        translationQueueJob?.cancel()
+        val currentIdx = state.currentPageIndex
+        val autoCrop = state.readerSettings.autoCropMargins
+        val readMode = state.readMode
+        val prefetchEnabled = state.translationSettings.autoPrefetchNextPages
+
+        val targetIndices = buildList {
+            add(currentIdx)
+            if (readMode == ReadMode.DOUBLE_PAGE && currentIdx + 1 <= detail.pages.lastIndex) {
+                add(currentIdx + 1)
+            }
+            if (prefetchEnabled) {
+                for (offset in 1..2) {
+                    val next = currentIdx + offset
+                    if (next <= detail.pages.lastIndex && next !in this) {
+                        add(next)
+                    }
+                }
+            }
+        }
+
+        translationQueueJob = viewModelScope.launch {
+            for ((orderIdx, pageIdx) in targetIndices.withIndex()) {
+                val force = forceRefreshCurrent && orderIdx == 0
+                val existing = _uiState.value.pageTranslations[pageIdx]
+                if (!force && existing is PageTranslationStatus.Completed) continue
+
+                val page = detail.pages.getOrNull(pageIdx) ?: continue
+                updatePageStatus(pageIdx, PageTranslationStatus.Running("준비 중"))
+
+                val prevLines = extractPreviousContext(pageIdx)
+                try {
+                    val result = translationOrchestrator.translatePage(
+                        galleryId = detail.gallery.id,
+                        page = page,
+                        readMode = readMode,
+                        autoCrop = autoCrop,
+                        tagHintsKorean = galleryTagHintsKorean,
+                        previousPageLines = prevLines,
+                        forceRefresh = force,
+                        onStageChanged = { stage ->
+                            updatePageStatus(pageIdx, PageTranslationStatus.Running(stage))
+                        },
+                    )
+                    updatePageStatus(pageIdx, PageTranslationStatus.Completed(result))
+                } catch (cancel: CancellationException) {
+                    val latest = _uiState.value.pageTranslations[pageIdx]
+                    if (latest is PageTranslationStatus.Running) {
+                        updatePageStatus(pageIdx, PageTranslationStatus.Idle)
+                    }
+                    throw cancel
+                } catch (e: Exception) {
+                    updatePageStatus(
+                        pageIdx,
+                        PageTranslationStatus.Failed(e.localizedMessage ?: "번역에 실패했습니다."),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun extractPreviousContext(pageIdx: Int): List<String> {
+        if (pageIdx <= 0) return emptyList()
+        val prevStatus = _uiState.value.pageTranslations[pageIdx - 1]
+        return if (prevStatus is PageTranslationStatus.Completed) {
+            prevStatus.result.blocks.takeLast(4).map { it.translatedText }
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun updatePageStatus(pageIdx: Int, status: PageTranslationStatus) {
+        _uiState.update { current ->
+            val nextMap = LinkedHashMap(current.pageTranslations)
+            if (status == PageTranslationStatus.Idle) {
+                nextMap.remove(pageIdx)
+            } else {
+                nextMap[pageIdx] = status
+            }
+            current.copy(pageTranslations = nextMap)
         }
     }
 
@@ -184,5 +390,14 @@ class ViewerViewModel @Inject constructor(
                 pageIndex = pageIndex,
             )
         }
+    }
+
+    override fun onCleared() {
+        translationQueueJob?.cancel()
+        super.onCleared()
+    }
+
+    private companion object {
+        val HINT_NAMESPACES = setOf("female", "male", "mixed", "other")
     }
 }

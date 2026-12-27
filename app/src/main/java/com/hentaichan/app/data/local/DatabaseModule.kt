@@ -2,10 +2,13 @@ package com.hentaichan.app.data.local
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.hentaichan.app.data.local.dao.BlacklistDao
 import com.hentaichan.app.data.local.dao.BookmarkDao
 import com.hentaichan.app.data.local.dao.HistoryDao
 import com.hentaichan.app.data.local.dao.OfflineGalleryDao
+import com.hentaichan.app.data.local.dao.PageTranslationDao
 import com.hentaichan.app.data.local.dao.TagDictionaryDao
 import dagger.Module
 import dagger.Provides
@@ -18,6 +21,26 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `page_translations` (
+                    `gallery_id` INTEGER NOT NULL,
+                    `page_index` INTEGER NOT NULL,
+                    `model_signature` TEXT NOT NULL,
+                    `blocks_json` TEXT NOT NULL,
+                    `updated_at_millis` INTEGER NOT NULL,
+                    PRIMARY KEY(`gallery_id`, `page_index`, `model_signature`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_page_translations_gallery_id` ON `page_translations` (`gallery_id`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase {
@@ -25,7 +48,9 @@ object DatabaseModule {
             context,
             AppDatabase::class.java,
             "hentaichan.db",
-        ).build()
+        )
+            .addMigrations(MIGRATION_1_2)
+            .build()
     }
 
     @Provides
@@ -42,4 +67,7 @@ object DatabaseModule {
 
     @Provides
     fun provideTagDictionaryDao(db: AppDatabase): TagDictionaryDao = db.tagDictionaryDao()
+
+    @Provides
+    fun providePageTranslationDao(db: AppDatabase): PageTranslationDao = db.pageTranslationDao()
 }

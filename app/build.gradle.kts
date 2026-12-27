@@ -72,6 +72,9 @@ android {
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         buildConfigField("String", "UPDATE_FEED_URL", "\"$updateFeedUrl\"")
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
@@ -163,6 +166,8 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.window)
+    implementation(libs.onnxruntime.android)
+    implementation(libs.llama.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

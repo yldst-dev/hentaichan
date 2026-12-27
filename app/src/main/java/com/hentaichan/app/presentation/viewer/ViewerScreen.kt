@@ -40,8 +40,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -50,10 +54,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +87,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -89,12 +102,16 @@ import coil3.request.ImageRequest
 import coil3.request.transformations
 import com.hentaichan.app.domain.model.GalleryPage
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.LocalModelProfile
+import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.PageTranslationStatus
 import com.hentaichan.app.domain.viewer.PageSlot
 import com.hentaichan.app.domain.viewer.SpreadLayoutCalculator
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
+import com.hentaichan.app.presentation.common.formatByteSize
 import com.hentaichan.app.presentation.common.shortKoreanLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
@@ -181,6 +198,8 @@ fun ViewerScreen(
                             pages = pages,
                             initialPageIndex = uiState.currentPageIndex,
                             autoCrop = autoCropEnabled,
+                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                            pageTranslations = uiState.pageTranslations,
                             volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
                             onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
@@ -194,6 +213,8 @@ fun ViewerScreen(
                             autoCrop = autoCropEnabled,
                             invertTapZones = uiState.readerSettings.invertTapZones,
                             hingeGapDp = 0f,
+                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                            pageTranslations = uiState.pageTranslations,
                             volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
                             onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
@@ -232,9 +253,22 @@ fun ViewerScreen(
                         haptics.toggle(!uiState.readerSettings.volumeKeyNavigation)
                         viewModel.onIntent(ViewerIntent.ToggleVolumeKeys)
                     },
+                    onToggleTranslation = {
+                        haptics.toggle(!uiState.isTranslationEnabled)
+                        viewModel.onIntent(ViewerIntent.ToggleTranslation)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
+                )
+            }
+            if (uiState.isModelSetupSheetOpen) {
+                LocalTranslationSetupSheet(
+                    uiState = uiState,
+                    onSelectProfile = { viewModel.onIntent(ViewerIntent.SelectTranslationProfile(it)) },
+                    onStartDownload = { viewModel.onIntent(ViewerIntent.StartModelDownload) },
+                    onCancelDownload = { viewModel.onIntent(ViewerIntent.CancelModelDownload) },
+                    onDismiss = { viewModel.onIntent(ViewerIntent.DismissModelSetupSheet) },
                 )
             }
             return@HentaiChanTheme
@@ -279,6 +313,8 @@ fun ViewerScreen(
                             pages = pages,
                             initialPageIndex = uiState.currentPageIndex,
                             autoCrop = autoCropEnabled,
+                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                            pageTranslations = uiState.pageTranslations,
                             volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
                             onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
@@ -292,12 +328,33 @@ fun ViewerScreen(
                             autoCrop = autoCropEnabled,
                             invertTapZones = uiState.readerSettings.invertTapZones,
                             hingeGapDp = hingeGapDp,
+                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                            pageTranslations = uiState.pageTranslations,
                             volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
                             onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
                         )
                     }
                 }
+            }
+
+            if (uiState.isTranslationEnabled && !uiState.showControls) {
+                TranslationFloatingStatusPill(
+                    status = uiState.pageTranslations[uiState.currentPageIndex] ?: PageTranslationStatus.Idle,
+                    isPeekingOriginal = uiState.isPeekingOriginal,
+                    onTogglePeek = {
+                        haptics.tick()
+                        viewModel.onIntent(ViewerIntent.SetPeekingOriginal(!uiState.isPeekingOriginal))
+                    },
+                    onRetry = {
+                        haptics.click()
+                        viewModel.onIntent(ViewerIntent.RetranslateCurrentPage)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, end = 12.dp),
+                )
             }
 
             AnimatedVisibility(
@@ -310,6 +367,11 @@ fun ViewerScreen(
                     title = uiState.detail?.gallery?.title.orEmpty(),
                     pageText = "${uiState.currentPageIndex + 1} / ${pages.size.coerceAtLeast(1)}",
                     isOffline = uiState.isOfflineSource,
+                    isTranslationEnabled = uiState.isTranslationEnabled,
+                    onToggleTranslation = {
+                        haptics.toggle(!uiState.isTranslationEnabled)
+                        viewModel.onIntent(ViewerIntent.ToggleTranslation)
+                    },
                     onBack = onBack,
                 )
             }
@@ -340,8 +402,26 @@ fun ViewerScreen(
                         haptics.toggle(!uiState.readerSettings.volumeKeyNavigation)
                         viewModel.onIntent(ViewerIntent.ToggleVolumeKeys)
                     },
+                    onTogglePeekOriginal = {
+                        haptics.toggle(!uiState.isPeekingOriginal)
+                        viewModel.onIntent(ViewerIntent.SetPeekingOriginal(!uiState.isPeekingOriginal))
+                    },
+                    onRetranslate = {
+                        haptics.click()
+                        viewModel.onIntent(ViewerIntent.RetranslateCurrentPage)
+                    },
                 )
             }
+        }
+
+        if (uiState.isModelSetupSheetOpen) {
+            LocalTranslationSetupSheet(
+                uiState = uiState,
+                onSelectProfile = { viewModel.onIntent(ViewerIntent.SelectTranslationProfile(it)) },
+                onStartDownload = { viewModel.onIntent(ViewerIntent.StartModelDownload) },
+                onCancelDownload = { viewModel.onIntent(ViewerIntent.CancelModelDownload) },
+                onDismiss = { viewModel.onIntent(ViewerIntent.DismissModelSetupSheet) },
+            )
         }
     }
 }
@@ -355,6 +435,8 @@ private fun PagedMangaReader(
     autoCrop: Boolean,
     invertTapZones: Boolean,
     hingeGapDp: Float,
+    isTranslationVisible: Boolean,
+    pageTranslations: Map<Int, PageTranslationStatus>,
     volumeKeyDispatcher: VolumeKeyDispatcher,
     onPageChanged: (Int) -> Unit,
     onCenterTap: () -> Unit,
@@ -424,6 +506,8 @@ private fun PagedMangaReader(
             pages = pages,
             autoCrop = autoCrop,
             hingeGapDp = hingeGapDp,
+            isTranslationVisible = isTranslationVisible,
+            pageTranslations = pageTranslations,
             onLeftTap = {
                 val forwardOnLeft = if (reverseLayout) !invertTapZones else invertTapZones
                 if (forwardOnLeft) stepForward() else stepBackward()
@@ -443,6 +527,8 @@ private fun ZoomableSlotView(
     pages: List<GalleryPage>,
     autoCrop: Boolean,
     hingeGapDp: Float,
+    isTranslationVisible: Boolean,
+    pageTranslations: Map<Int, PageTranslationStatus>,
     onLeftTap: () -> Unit,
     onRightTap: () -> Unit,
     onCenterTap: () -> Unit,
@@ -525,10 +611,12 @@ private fun ZoomableSlotView(
                 modifier = graphicsModifier,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MangaPageImage(
-                    request = buildPageImageRequest(context, leftPage, autoCrop),
-                    contentDescription = leftPage.name,
+                MangaPageWithOverlay(
+                    page = leftPage,
+                    autoCrop = autoCrop,
                     contentScale = ContentScale.Fit,
+                    isTranslationVisible = isTranslationVisible,
+                    translationStatus = pageTranslations[leftPage.index],
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -536,10 +624,12 @@ private fun ZoomableSlotView(
                 if (hingeGapDp > 0f) {
                     Spacer(Modifier.width(hingeGapDp.dp))
                 }
-                MangaPageImage(
-                    request = buildPageImageRequest(context, rightPage, autoCrop),
-                    contentDescription = rightPage.name,
+                MangaPageWithOverlay(
+                    page = rightPage,
+                    autoCrop = autoCrop,
                     contentScale = ContentScale.Fit,
+                    isTranslationVisible = isTranslationVisible,
+                    translationStatus = pageTranslations[rightPage.index],
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
@@ -547,10 +637,12 @@ private fun ZoomableSlotView(
             }
         } else {
             val page = pages[slot.pageIndices.first()]
-            MangaPageImage(
-                request = buildPageImageRequest(context, page, autoCrop),
-                contentDescription = page.name,
+            MangaPageWithOverlay(
+                page = page,
+                autoCrop = autoCrop,
                 contentScale = ContentScale.Fit,
+                isTranslationVisible = isTranslationVisible,
+                translationStatus = pageTranslations[page.index],
                 modifier = graphicsModifier,
             )
         }
@@ -562,6 +654,8 @@ private fun VerticalMangaReader(
     pages: List<GalleryPage>,
     initialPageIndex: Int,
     autoCrop: Boolean,
+    isTranslationVisible: Boolean,
+    pageTranslations: Map<Int, PageTranslationStatus>,
     volumeKeyDispatcher: VolumeKeyDispatcher,
     onPageChanged: (Int) -> Unit,
     onCenterTap: () -> Unit,
@@ -613,13 +707,51 @@ private fun VerticalMangaReader(
             } else {
                 0.72f
             }
-            MangaPageImage(
-                request = buildPageImageRequest(context, page, autoCrop),
-                contentDescription = page.name,
+            MangaPageWithOverlay(
+                page = page,
+                autoCrop = autoCrop,
                 contentScale = ContentScale.FillWidth,
+                isTranslationVisible = isTranslationVisible,
+                translationStatus = pageTranslations[page.index],
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MangaPageWithOverlay(
+    page: GalleryPage,
+    autoCrop: Boolean,
+    contentScale: ContentScale,
+    isTranslationVisible: Boolean,
+    translationStatus: PageTranslationStatus?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val aspectRatio = remember(page.image.effectiveWidth, page.image.effectiveHeight) {
+        if (page.image.effectiveWidth > 0 && page.image.effectiveHeight > 0) {
+            (page.image.effectiveWidth.toFloat() / page.image.effectiveHeight.toFloat()).coerceIn(0.25f, 4f)
+        } else {
+            0.72f
+        }
+    }
+
+    Box(modifier = modifier) {
+        MangaPageImage(
+            request = buildPageImageRequest(context, page, autoCrop),
+            contentDescription = page.name,
+            contentScale = contentScale,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (isTranslationVisible && translationStatus is PageTranslationStatus.Completed) {
+            MangaTranslationOverlay(
+                blocks = translationStatus.result.blocks,
+                imageAspectRatio = aspectRatio,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -656,6 +788,8 @@ private fun ViewerTopOverlay(
     title: String,
     pageText: String,
     isOffline: Boolean,
+    isTranslationEnabled: Boolean,
+    onToggleTranslation: () -> Unit,
     onBack: () -> Unit,
 ) {
     Surface(
@@ -690,11 +824,49 @@ private fun ViewerTopOverlay(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Surface(
+                shape = ExpressiveShapeTokens.Pill,
+                color = if (isTranslationEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(ExpressiveShapeTokens.Pill)
+                    .clickable(onClick = onToggleTranslation),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        tint = if (isTranslationEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (isTranslationEnabled) "번역 켜짐" else "로컬 번역",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isTranslationEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ViewerBottomOverlay(
     uiState: ViewerUiState,
@@ -705,6 +877,8 @@ private fun ViewerBottomOverlay(
     onToggleAutoCrop: () -> Unit,
     onToggleInvertTapZones: () -> Unit,
     onToggleVolumeKeys: () -> Unit,
+    onTogglePeekOriginal: () -> Unit,
+    onRetranslate: () -> Unit,
 ) {
     val maxIndex = (totalPages - 1).coerceAtLeast(1)
     val haptics = LocalAppHaptics.current
@@ -777,9 +951,10 @@ private fun ViewerBottomOverlay(
                 onSelect = onSelectReadMode,
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 FilterChip(
                     selected = uiState.readerSettings.autoCropMargins,
@@ -818,6 +993,30 @@ private fun ViewerBottomOverlay(
                     border = null,
                     shape = ExpressiveShapeTokens.Pill,
                 )
+                if (uiState.isTranslationEnabled) {
+                    FilterChip(
+                        selected = uiState.isPeekingOriginal,
+                        onClick = onTogglePeekOriginal,
+                        label = { Text("원문 보기", maxLines = 1, softWrap = false) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = chipColors,
+                        border = null,
+                        shape = ExpressiveShapeTokens.Pill,
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onRetranslate,
+                        label = { Text("다시 번역", maxLines = 1, softWrap = false) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = chipColors,
+                        border = null,
+                        shape = ExpressiveShapeTokens.Pill,
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
         }
@@ -838,6 +1037,7 @@ private fun TabletopControlDeck(
     onToggleAutoCrop: () -> Unit,
     onToggleInvertTapZones: () -> Unit,
     onToggleVolumeKeys: () -> Unit,
+    onToggleTranslation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val maxIndex = (totalPages - 1).coerceAtLeast(1)
@@ -892,6 +1092,17 @@ private fun TabletopControlDeck(
                         text = "테이블탑 모드 · ${uiState.currentPageIndex + 1} / $totalPages",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onToggleTranslation) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = "로컬 번역",
+                        tint = if (uiState.isTranslationEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }
@@ -1000,6 +1211,222 @@ private fun buildPageImageRequest(
         builder.transformations(AutoCropTransformation())
     }
     return builder.build()
+}
+
+@Composable
+private fun TranslationFloatingStatusPill(
+    status: PageTranslationStatus,
+    isPeekingOriginal: Boolean,
+    onTogglePeek: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val (label, containerColor, contentColor, showSpinner, onClickAction) = when {
+        isPeekingOriginal -> StatusPillSpec(
+            label = "원문 표시 중 · 눌러서 번역",
+            container = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+            content = MaterialTheme.colorScheme.onSecondaryContainer,
+            spinner = false,
+            onClick = onTogglePeek,
+        )
+        status is PageTranslationStatus.Running -> StatusPillSpec(
+            label = status.stageLabel,
+            container = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            content = MaterialTheme.colorScheme.onSurface,
+            spinner = true,
+            onClick = null,
+        )
+        status is PageTranslationStatus.Failed -> StatusPillSpec(
+            label = "번역 실패 · 다시 시도",
+            container = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
+            content = MaterialTheme.colorScheme.onErrorContainer,
+            spinner = false,
+            onClick = onRetry,
+        )
+        status is PageTranslationStatus.Completed -> StatusPillSpec(
+            label = if (status.result.blocks.isEmpty()) "대사 없음" else "번역 ${status.result.blocks.size}개 · 원문",
+            container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+            content = MaterialTheme.colorScheme.onPrimaryContainer,
+            spinner = false,
+            onClick = onTogglePeek,
+        )
+        else -> return
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .height(32.dp)
+            .clip(CircleShape)
+            .then(if (onClickAction != null) Modifier.clickable(onClick = onClickAction) else Modifier),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = contentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private data class StatusPillSpec(
+    val label: String,
+    val container: Color,
+    val content: Color,
+    val spinner: Boolean,
+    val onClick: (() -> Unit)?,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocalTranslationSetupSheet(
+    uiState: ViewerUiState,
+    onSelectProfile: (LocalModelProfile) -> Unit,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val haptics = LocalAppHaptics.current
+
+    fun dismissSmoothly() {
+        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("로컬 번역 모델 설치", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "네트워크 전송 없이 기기 안에서 말풍선 탐지(11MB), 만화 OCR(13MB), Qwen3 한국어 번역을 수행합니다.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            ExpressiveConnectedToggleGroup(
+                options = listOf(LocalModelProfile.QWEN3_1_7B, LocalModelProfile.QWEN3_4B),
+                selected = if (uiState.translationSettings.selectedProfile == LocalModelProfile.QWEN3_4B) {
+                    LocalModelProfile.QWEN3_4B
+                } else {
+                    LocalModelProfile.QWEN3_1_7B
+                },
+                labelProvider = { it.displayName },
+                onSelect = onSelectProfile,
+            )
+
+            Text(
+                text = uiState.translationSettings.selectedProfile.description,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when (val status = uiState.modelInstallStatus) {
+                is ModelInstallStatus.Downloading -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${status.currentLabel} · ${(status.progress * 100f).toInt()}% (${formatByteSize(status.downloadedBytes)} / ${formatByteSize(status.totalBytes)})",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        LinearProgressIndicator(
+                            progress = { status.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tick()
+                            onCancelDownload()
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Text("다운로드 취소")
+                    }
+                }
+                is ModelInstallStatus.Error -> {
+                    Text(
+                        text = status.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            onStartDownload()
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                    ) {
+                        Text("다시 다운로드")
+                    }
+                }
+                else -> {
+                    val neededText = if (status is ModelInstallStatus.NotInstalled && status.missingBytes > 0L) {
+                        " (${formatByteSize(status.missingBytes)})"
+                    } else {
+                        ""
+                    }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            onStartDownload()
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                    ) {
+                        Text("모델 다운로드 시작$neededText")
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = { dismissSmoothly() },
+                shape = ExpressiveShapeTokens.Pill,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("닫기")
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
 }
 
 private fun setSystemBarsVisible(context: Context, view: android.view.View, visible: Boolean) {
