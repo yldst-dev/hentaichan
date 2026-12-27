@@ -3,6 +3,7 @@ package com.hentaichan.app.data.translation
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.providers.NNAPIFlags
 import android.graphics.Bitmap
 import com.hentaichan.app.domain.translation.BubbleDetectorEngine
 import com.hentaichan.app.domain.translation.BubbleReadingOrderSorter
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.util.EnumSet
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,16 +28,18 @@ class RtDetrBubbleDetector @Inject constructor() : BubbleDetectorEngine {
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var loadedPath: String? = null
+    private var loadedWithHwAccel: Boolean = false
 
     override suspend fun detect(
         modelPath: String,
         bitmap: Bitmap,
         confidenceThreshold: Float,
         direction: ReadingDirection,
+        useHardwareAccelerator: Boolean,
     ): List<DetectedBubble> = withContext(Dispatchers.Default) {
         if (bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
         mutex.withLock {
-            val activeSession = ensureSession(modelPath) ?: return@withLock emptyList()
+            val activeSession = ensureSession(modelPath, useHardwareAccelerator) ?: return@withLock emptyList()
             val activeEnv = env ?: return@withLock emptyList()
 
             val scaled = if (bitmap.width == INPUT_SIZE && bitmap.height == INPUT_SIZE) {
@@ -113,26 +117,54 @@ class RtDetrBubbleDetector @Inject constructor() : BubbleDetectorEngine {
         runCatching { session?.close() }
         session = null
         loadedPath = null
+        loadedWithHwAccel = false
     }
 
-    private fun ensureSession(modelPath: String): OrtSession? {
-        if (session != null && loadedPath == modelPath) return session
+    private fun ensureSession(modelPath: String, useHardwareAccelerator: Boolean): OrtSession? {
+        if (session != null && loadedPath == modelPath && loadedWithHwAccel == useHardwareAccelerator) {
+            return session
+        }
         val file = File(modelPath)
         if (!file.exists()) return null
         release()
         val environment = env ?: OrtEnvironment.getEnvironment().also { env = it }
-        val options = OrtSession.SessionOptions().apply {
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            setIntraOpNumThreads(threads)
-            setInterOpNumThreads(1)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
-        }
-        val created = environment.createSession(file.absolutePath, options)
-        options.close()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+        val created = if (useHardwareAccelerator) {
+            createSessionOrNull(environment, file.absolutePath, threads, enableNnapi = true)
+                ?: createSessionOrNull(environment, file.absolutePath, threads, enableNnapi = false)
+        } else {
+            createSessionOrNull(environment, file.absolutePath, threads, enableNnapi = false)
+        } ?: return null
+
         session = created
         loadedPath = modelPath
+        loadedWithHwAccel = useHardwareAccelerator
         return created
+    }
+
+    private fun createSessionOrNull(
+        environment: OrtEnvironment,
+        path: String,
+        threads: Int,
+        enableNnapi: Boolean,
+    ): OrtSession? {
+        val options = OrtSession.SessionOptions()
+        return try {
+            options.setIntraOpNumThreads(threads)
+            options.setInterOpNumThreads(1)
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            if (enableNnapi) {
+                options.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+            } else {
+                runCatching { options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+            }
+            environment.createSession(path, options)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { options.close() }
+        }
     }
 
     private fun rgbPixelsToChwNormalized(pixels: IntArray, width: Int, height: Int): FloatArray {

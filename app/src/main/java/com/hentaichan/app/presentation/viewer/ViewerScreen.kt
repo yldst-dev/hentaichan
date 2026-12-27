@@ -67,10 +67,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -99,14 +101,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.request.transformations
+import coil3.size.Precision
+import coil3.size.Size
 import com.hentaichan.app.domain.model.GalleryPage
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.domain.translation.PageTranslationStatus
+import java.util.Locale
 import com.hentaichan.app.domain.viewer.PageSlot
 import com.hentaichan.app.domain.viewer.SpreadLayoutCalculator
+import com.hentaichan.app.domain.viewer.ViewerReadModeResolver
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
@@ -133,16 +140,18 @@ fun ViewerScreen(
 
     val pages = uiState.detail?.pages.orEmpty()
     val autoCropEnabled = uiState.readerSettings.autoCropMargins
-    val effectiveReadMode = remember(uiState.readMode, uiState.readerSettings.autoDoublePageOnUnfold, foldPosture) {
-        if (
-            uiState.readerSettings.autoDoublePageOnUnfold &&
-            (foldPosture.isUnfoldedWidth || foldPosture.isBookPosture) &&
-            (uiState.readMode == ReadMode.RTL || uiState.readMode == ReadMode.LTR)
-        ) {
-            ReadMode.DOUBLE_PAGE
-        } else {
-            uiState.readMode
-        }
+    val effectiveReadMode = remember(
+        uiState.readMode,
+        uiState.manualReadModeOverride,
+        uiState.readerSettings.autoDoublePageOnUnfold,
+        foldPosture.supportsAutoDoublePage,
+    ) {
+        ViewerReadModeResolver.resolve(
+            selectedMode = uiState.readMode,
+            manualOverrideMode = uiState.manualReadModeOverride,
+            autoDoublePageOnUnfold = uiState.readerSettings.autoDoublePageOnUnfold,
+            supportsAutoDoublePage = foldPosture.supportsAutoDoublePage,
+        )
     }
     val effectiveSlots = remember(pages, effectiveReadMode) {
         SpreadLayoutCalculator.buildSlots(
@@ -150,7 +159,10 @@ fun ViewerScreen(
             doublePageEnabled = effectiveReadMode == ReadMode.DOUBLE_PAGE,
         )
     }
-    val hingeGapDp = if (foldPosture.isBookPosture || foldPosture.isSeparating) {
+    val hingeGapDp = if (
+        effectiveReadMode == ReadMode.DOUBLE_PAGE &&
+        (foldPosture.isBookPosture || foldPosture.isSeparating)
+    ) {
         foldPosture.hingeWidthDp.coerceAtLeast(12f)
     } else {
         0f
@@ -162,20 +174,26 @@ fun ViewerScreen(
         onDispose {
             view.keepScreenOn = false
             viewModel.volumeKeyDispatcher.isViewerActive = false
-            setSystemBarsVisible(context, view, visible = true)
+            setSystemBarsVisible(context, visible = true)
         }
     }
 
     LaunchedEffect(uiState.showControls, foldPosture.isTabletopPosture) {
-        setSystemBarsVisible(context, view, visible = uiState.showControls || foldPosture.isTabletopPosture)
+        setSystemBarsVisible(context, visible = uiState.showControls || foldPosture.isTabletopPosture)
     }
 
     LaunchedEffect(uiState.currentPageIndex, pages, autoCropEnabled) {
         if (pages.isEmpty()) return@LaunchedEffect
         val imageLoader = SingletonImageLoader.get(context)
-        val start = (uiState.currentPageIndex - 2).coerceAtLeast(0)
-        val end = (uiState.currentPageIndex + 3).coerceAtMost(pages.lastIndex)
-        for (idx in start..end) {
+        val current = uiState.currentPageIndex
+        val orderedIndices = buildList {
+            for (ahead in 1..6) {
+                val idx = current + ahead
+                if (idx in pages.indices) add(idx)
+            }
+            if (current - 1 in pages.indices) add(current - 1)
+        }
+        for (idx in orderedIndices) {
             val request = buildPageImageRequest(context, pages[idx], autoCropEnabled)
             imageLoader.enqueue(request)
         }
@@ -205,20 +223,22 @@ fun ViewerScreen(
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
                         )
                     } else {
-                        PagedMangaReader(
-                            pages = pages,
-                            slots = effectiveSlots,
-                            readMode = effectiveReadMode,
-                            currentPageIndex = uiState.currentPageIndex,
-                            autoCrop = autoCropEnabled,
-                            invertTapZones = uiState.readerSettings.invertTapZones,
-                            hingeGapDp = 0f,
-                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
-                            pageTranslations = uiState.pageTranslations,
-                            volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
-                            onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
-                            onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
-                        )
+                        key(effectiveReadMode) {
+                            PagedMangaReader(
+                                pages = pages,
+                                slots = effectiveSlots,
+                                readMode = effectiveReadMode,
+                                currentPageIndex = uiState.currentPageIndex,
+                                autoCrop = autoCropEnabled,
+                                invertTapZones = uiState.readerSettings.invertTapZones,
+                                hingeGapDp = 0f,
+                                isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                                pageTranslations = uiState.pageTranslations,
+                                volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
+                                onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
+                                onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
+                            )
+                        }
                     }
                 }
 
@@ -320,20 +340,22 @@ fun ViewerScreen(
                             onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
                         )
                     } else {
-                        PagedMangaReader(
-                            pages = pages,
-                            slots = effectiveSlots,
-                            readMode = effectiveReadMode,
-                            currentPageIndex = uiState.currentPageIndex,
-                            autoCrop = autoCropEnabled,
-                            invertTapZones = uiState.readerSettings.invertTapZones,
-                            hingeGapDp = hingeGapDp,
-                            isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
-                            pageTranslations = uiState.pageTranslations,
-                            volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
-                            onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
-                            onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
-                        )
+                        key(effectiveReadMode) {
+                            PagedMangaReader(
+                                pages = pages,
+                                slots = effectiveSlots,
+                                readMode = effectiveReadMode,
+                                currentPageIndex = uiState.currentPageIndex,
+                                autoCrop = autoCropEnabled,
+                                invertTapZones = uiState.readerSettings.invertTapZones,
+                                hingeGapDp = hingeGapDp,
+                                isTranslationVisible = uiState.isTranslationEnabled && !uiState.isPeekingOriginal,
+                                pageTranslations = uiState.pageTranslations,
+                                volumeKeyDispatcher = viewModel.volumeKeyDispatcher,
+                                onPageChanged = { viewModel.onIntent(ViewerIntent.PageChanged(it)) },
+                                onCenterTap = { viewModel.onIntent(ViewerIntent.ToggleControls) },
+                            )
+                        }
                     }
                 }
             }
@@ -497,7 +519,7 @@ private fun PagedMangaReader(
     HorizontalPager(
         state = pagerState,
         reverseLayout = reverseLayout,
-        beyondViewportPageCount = 1,
+        beyondViewportPageCount = 2,
         modifier = Modifier.fillMaxSize(),
     ) { slotIndex ->
         val slot = safeSlots[slotIndex]
@@ -536,8 +558,10 @@ private fun ZoomableSlotView(
     var scale by remember(slot) { mutableFloatStateOf(1f) }
     var offset by remember(slot) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    val context = LocalContext.current
     val haptics = LocalAppHaptics.current
+    val latestOnLeftTap by rememberUpdatedState(onLeftTap)
+    val latestOnRightTap by rememberUpdatedState(onRightTap)
+    val latestOnCenterTap by rememberUpdatedState(onCenterTap)
 
     Box(
         modifier = Modifier
@@ -558,11 +582,11 @@ private fun ZoomableSlotView(
                         val width = containerSize.width.toFloat().coerceAtLeast(1f)
                         val ratio = tapOffset.x / width
                         when {
-                            ratio < 0.30f -> onLeftTap()
-                            ratio > 0.70f -> onRightTap()
+                            ratio < 0.30f -> latestOnLeftTap()
+                            ratio > 0.70f -> latestOnRightTap()
                             else -> {
                                 haptics.tick()
-                                onCenterTap()
+                                latestOnCenterTap()
                             }
                         }
                     },
@@ -738,17 +762,25 @@ private fun MangaPageWithOverlay(
             0.72f
         }
     }
+    val imageRequest = remember(context, page.image.url, autoCrop) {
+        buildPageImageRequest(context, page, autoCrop)
+    }
 
     Box(modifier = modifier) {
         MangaPageImage(
-            request = buildPageImageRequest(context, page, autoCrop),
+            request = imageRequest,
             contentDescription = page.name,
             contentScale = contentScale,
             modifier = Modifier.fillMaxSize(),
         )
-        if (isTranslationVisible && translationStatus is PageTranslationStatus.Completed) {
+        val activeBlocks = when (translationStatus) {
+            is PageTranslationStatus.Completed -> translationStatus.result.blocks
+            is PageTranslationStatus.Running -> translationStatus.partialBlocks
+            else -> emptyList()
+        }
+        if (isTranslationVisible && activeBlocks.isNotEmpty()) {
             MangaTranslationOverlay(
-                blocks = translationStatus.result.blocks,
+                blocks = activeBlocks,
                 imageAspectRatio = aspectRatio,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
@@ -1207,6 +1239,11 @@ private fun buildPageImageRequest(
 ): ImageRequest {
     val builder = ImageRequest.Builder(context)
         .data(page.image.url)
+        .precision(Precision.INEXACT)
+        .crossfade(false)
+    if (page.image.effectiveWidth > 2400 || page.image.effectiveHeight > 3600) {
+        builder.size(Size(2400, 3600))
+    }
     if (autoCrop) {
         builder.transformations(AutoCropTransformation())
     }
@@ -1243,13 +1280,31 @@ private fun TranslationFloatingStatusPill(
             spinner = false,
             onClick = onRetry,
         )
-        status is PageTranslationStatus.Completed -> StatusPillSpec(
-            label = if (status.result.blocks.isEmpty()) "대사 없음" else "번역 ${status.result.blocks.size}개 · 원문",
-            container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
-            content = MaterialTheme.colorScheme.onPrimaryContainer,
-            spinner = false,
-            onClick = onTogglePeek,
-        )
+        status is PageTranslationStatus.Completed -> {
+            val res = status.result
+            val backendPrefix = res.activeBackendLabel
+                .substringBefore(" ")
+                .takeIf { it.isNotBlank() }
+            val timingText = if (res.fromCache || res.elapsedMs <= 0L) {
+                "캐시"
+            } else {
+                String.format(Locale.US, "%.1f초", res.elapsedMs / 1000.0)
+            }
+            val summary = if (res.blocks.isEmpty()) {
+                "대사 없음"
+            } else if (backendPrefix != null && !res.fromCache) {
+                "$backendPrefix · $timingText · ${res.blocks.size}개"
+            } else {
+                "$timingText · ${res.blocks.size}개 · 원문"
+            }
+            StatusPillSpec(
+                label = summary,
+                container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+                content = MaterialTheme.colorScheme.onPrimaryContainer,
+                spinner = false,
+                onClick = onTogglePeek,
+            )
+        }
         else -> return
     }
 
@@ -1323,20 +1378,37 @@ private fun LocalTranslationSetupSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("로컬 번역 모델 설치", style = MaterialTheme.typography.titleLarge)
+            Text("로컬 번역 모델 설치 (NPU · GPU)", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "네트워크 전송 없이 기기 안에서 말풍선 탐지(11MB), 만화 OCR(13MB), Qwen3 한국어 번역을 수행합니다.",
+                text = "LiteRT-LM 가속(NPU → GPU → YNNPACK)과 RT-DETR NNAPI로 기기 안에서 빠르게 번역합니다.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            uiState.deviceAcceleratorInfo?.let { info ->
+                Surface(
+                    shape = ExpressiveShapeTokens.Pill,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = "${info.socFamily.displayLabel} · ${info.recommendedLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            val selectableProfiles = listOf(
+                LocalModelProfile.QWEN3_0_6B_FAST,
+                LocalModelProfile.QWEN3_1_7B_BALANCED,
+                LocalModelProfile.NPU_NATIVE,
+            )
+            val selectedForSheet = uiState.translationSettings.selectedProfile
+                .takeIf { it in selectableProfiles } ?: LocalModelProfile.QWEN3_0_6B_FAST
 
             ExpressiveConnectedToggleGroup(
-                options = listOf(LocalModelProfile.QWEN3_1_7B, LocalModelProfile.QWEN3_4B),
-                selected = if (uiState.translationSettings.selectedProfile == LocalModelProfile.QWEN3_4B) {
-                    LocalModelProfile.QWEN3_4B
-                } else {
-                    LocalModelProfile.QWEN3_1_7B
-                },
+                options = selectableProfiles,
+                selected = selectedForSheet,
                 labelProvider = { it.displayName },
                 onSelect = onSelectProfile,
             )
@@ -1429,9 +1501,9 @@ private fun LocalTranslationSetupSheet(
     }
 }
 
-private fun setSystemBarsVisible(context: Context, view: android.view.View, visible: Boolean) {
+private fun setSystemBarsVisible(context: Context, visible: Boolean) {
     val activity = context.findActivity() ?: return
-    val controller = WindowCompat.getInsetsController(activity.window, view)
+    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
     controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     if (visible) {
         controller.show(WindowInsetsCompat.Type.systemBars())

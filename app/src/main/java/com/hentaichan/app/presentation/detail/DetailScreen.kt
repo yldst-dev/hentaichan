@@ -98,7 +98,11 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Size
 import com.hentaichan.app.domain.model.DownloadStatus
 import com.hentaichan.app.domain.model.Gallery
 import com.hentaichan.app.domain.model.GalleryDetail
@@ -137,8 +141,25 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(galleryIdOverride) {
-        if (galleryIdOverride != null && galleryIdOverride > 0L) {
+        if (galleryIdOverride != null && galleryIdOverride != 0L) {
             viewModel.selectGallery(galleryIdOverride)
+        }
+    }
+
+    LaunchedEffect(uiState.detail?.gallery?.id, uiState.lastReadPage) {
+        val pages = uiState.detail?.pages ?: return@LaunchedEffect
+        if (pages.isEmpty()) return@LaunchedEffect
+        val imageLoader = SingletonImageLoader.get(context)
+        val start = (uiState.lastReadPage ?: 0).coerceIn(0, pages.lastIndex)
+        val end = (start + 2).coerceAtMost(pages.lastIndex)
+        for (idx in start..end) {
+            val page = pages[idx]
+            val request = ImageRequest.Builder(context)
+                .data(page.image.url)
+                .precision(Precision.INEXACT)
+                .size(Size(2200, 3200))
+                .build()
+            imageLoader.enqueue(request)
         }
     }
 

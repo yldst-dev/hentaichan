@@ -22,6 +22,11 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -29,6 +34,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 @HiltWorker
 class GalleryDownloadWorker @AssistedInject constructor(
@@ -83,49 +89,61 @@ class GalleryDownloadWorker @AssistedInject constructor(
 
             setForeground(buildForegroundInfo(notificationId, gallery.title, 0, totalPages))
 
-            var completedCount = 0
-            for (page in detail.pages) {
-                if (isStopped) {
-                    offlineGalleryDao.updateProgress(
-                        galleryId = galleryId,
-                        status = DownloadStatus.PAUSED.name,
-                        downloadedPages = completedCount,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                    return@withContext Result.success()
-                }
+            val completedCount = AtomicInteger(0)
+            val semaphore = Semaphore(CONCURRENT_PAGE_DOWNLOADS)
+            var pausedByStop = false
 
-                val ext = page.image.extension.ifBlank { "webp" }
-                val pageFile = File(targetDir, String.format(Locale.ROOT, "%04d.%s", page.index + 1, ext))
-                if (!pageFile.exists() || pageFile.length() == 0L) {
-                    downloadToFile(page.image.url, pageFile)
-                }
+            coroutineScope {
+                detail.pages.map { page ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            if (isStopped) {
+                                pausedByStop = true
+                                return@withPermit
+                            }
+                            val ext = page.image.extension.ifBlank { "webp" }
+                            val pageFile = File(targetDir, String.format(Locale.ROOT, "%04d.%s", page.index + 1, ext))
+                            if (!pageFile.exists() || pageFile.length() == 0L) {
+                                downloadToFile(page.image.url, pageFile)
+                            }
+                            offlineGalleryDao.upsertPage(
+                                OfflinePageEntity(
+                                    galleryId = galleryId,
+                                    pageIndex = page.index,
+                                    localFilePath = pageFile.absolutePath,
+                                    width = page.image.width,
+                                    height = page.image.height,
+                                    orientation = page.image.orientation,
+                                    extension = ext,
+                                ),
+                            )
+                            val done = completedCount.incrementAndGet()
+                            offlineGalleryDao.updateProgress(
+                                galleryId = galleryId,
+                                status = DownloadStatus.DOWNLOADING.name,
+                                downloadedPages = done,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                            setForeground(buildForegroundInfo(notificationId, gallery.title, done, totalPages))
+                        }
+                    }
+                }.awaitAll()
+            }
 
-                offlineGalleryDao.upsertPage(
-                    OfflinePageEntity(
-                        galleryId = galleryId,
-                        pageIndex = page.index,
-                        localFilePath = pageFile.absolutePath,
-                        width = page.image.width,
-                        height = page.image.height,
-                        orientation = page.image.orientation,
-                        extension = ext,
-                    ),
-                )
-                completedCount++
+            if (pausedByStop || isStopped) {
                 offlineGalleryDao.updateProgress(
                     galleryId = galleryId,
-                    status = DownloadStatus.DOWNLOADING.name,
-                    downloadedPages = completedCount,
+                    status = DownloadStatus.PAUSED.name,
+                    downloadedPages = completedCount.get(),
                     updatedAt = System.currentTimeMillis(),
                 )
-                setForeground(buildForegroundInfo(notificationId, gallery.title, completedCount, totalPages))
+                return@withContext Result.success()
             }
 
             offlineGalleryDao.updateProgress(
                 galleryId = galleryId,
                 status = DownloadStatus.COMPLETED.name,
-                downloadedPages = completedCount,
+                downloadedPages = completedCount.get(),
                 updatedAt = System.currentTimeMillis(),
             )
             Result.success()
@@ -208,6 +226,7 @@ class GalleryDownloadWorker @AssistedInject constructor(
 
     companion object {
         const val KEY_GALLERY_ID = "gallery_id"
+        private const val CONCURRENT_PAGE_DOWNLOADS = 4
         private const val CHANNEL_ID = "hentaichan_offline_downloads"
         private const val NOTIFICATION_BASE_ID = 40_000
     }

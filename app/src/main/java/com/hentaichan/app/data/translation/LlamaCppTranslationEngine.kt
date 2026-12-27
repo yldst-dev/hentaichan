@@ -1,6 +1,7 @@
 package com.hentaichan.app.data.translation
 
-import com.hentaichan.app.domain.translation.LocalLlmEngine
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
+import com.hentaichan.app.domain.translation.LlmTranslationOutput
 import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
 import dev.ffmpegkit.llama.LlamaModel
@@ -13,33 +14,45 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class LlamaCppTranslationEngine @Inject constructor() : LocalLlmEngine {
+class LlamaCppTranslationEngine @Inject constructor() {
 
     private val mutex = Mutex()
     private var loadedModel: LlamaModel? = null
     private var loadedModelPath: String? = null
     private var loadedThreads: Int = 0
 
-    override suspend fun translateBatch(
+    fun activeBackendLabel(): String = "CPU (llama.cpp)"
+
+    suspend fun prewarm(modelPath: String, threads: Int): String = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            ensureLoaded(modelPath, threads)
+            activeBackendLabel()
+        }
+    }
+
+    suspend fun translateBatch(
         modelPath: String,
         threads: Int,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
-    ): String = withContext(Dispatchers.Default) {
+    ): LlmTranslationOutput = withContext(Dispatchers.Default) {
         mutex.withLock {
             val model = ensureLoaded(modelPath, threads)
             val result = Llama.complete(
                 model = model,
                 prompt = userPrompt,
                 systemPrompt = systemPrompt,
-                maxTokens = maxTokens.coerceIn(128, 1024),
+                maxTokens = maxTokens.coerceIn(96, 1024),
             )
-            result.text
+            LlmTranslationOutput(
+                text = result.text,
+                activeBackendLabel = activeBackendLabel(),
+            )
         }
     }
 
-    override fun release() {
+    fun release() {
         val current = loadedModel
         loadedModel = null
         loadedModelPath = null
@@ -76,7 +89,7 @@ class LlamaCppTranslationEngine @Inject constructor() : LocalLlmEngine {
             loadedThreads = clampedThreads
             created
         } catch (e: UnsatisfiedLinkError) {
-            error("이 기기의 CPU 아키텍처는 로컬 LLM 엔진(arm64-v8a)을 지원하지 않습니다.")
+            error("이 기기의 CPU 아키텍처는 GGUF 로컬 엔진(arm64-v8a)을 지원하지 않습니다.")
         }
     }
 }

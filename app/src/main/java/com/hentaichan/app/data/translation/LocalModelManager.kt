@@ -2,10 +2,14 @@ package com.hentaichan.app.data.translation
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import com.hentaichan.app.data.preferences.SettingsRepository
+import com.hentaichan.app.domain.translation.DeviceAcceleratorDetector
+import com.hentaichan.app.domain.translation.DeviceAcceleratorInfo
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
+import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.domain.translation.TranslationModelArtifact
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -44,6 +48,12 @@ class LocalModelManager @Inject constructor(
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeDownloadJob: Job? = null
 
+    val deviceAcceleratorInfo: DeviceAcceleratorInfo = DeviceAcceleratorDetector.detect(
+        socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else "",
+        hardware = Build.HARDWARE,
+        deviceModel = Build.MODEL,
+    )
+
     private val downloadClient = OkHttpClient.Builder()
         .dns(dns)
         .proxySelector(proxySelector)
@@ -55,7 +65,10 @@ class LocalModelManager @Inject constructor(
 
     private val _installStatus = MutableStateFlow<ModelInstallStatus>(
         ModelInstallStatus.NotInstalled(
-            missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_1_7B),
+            missingBytes = LocalTranslationCatalog.totalDownloadBytes(
+                LocalModelProfile.QWEN3_0_6B_FAST,
+                deviceAcceleratorInfo.socFamily,
+            ),
         ),
     )
     val installStatus: StateFlow<ModelInstallStatus> = _installStatus.asStateFlow()
@@ -64,7 +77,7 @@ class LocalModelManager @Inject constructor(
         downloadScope.launch {
             settingsRepository.localTranslationSettings.collect { settings ->
                 if (activeDownloadJob?.isActive != true) {
-                    refreshStatusFor(settings.selectedProfile, settings.customModelDisplayName)
+                    refreshStatusFor(settings)
                 }
             }
         }
@@ -84,16 +97,32 @@ class LocalModelManager @Inject constructor(
 
     fun ocrVocabFile(): File = File(modelsDir(), LocalTranslationCatalog.OCR_VOCAB.fileName)
 
-    fun llmModelFile(profile: LocalModelProfile): File = File(modelsDir(), profile.fileName)
+    fun llmModelFile(settings: LocalTranslationSettings): File {
+        val fileName = when (settings.selectedProfile) {
+            LocalModelProfile.CUSTOM_LOCAL -> settings.customModelFileName.ifBlank {
+                if (File(modelsDir(), CUSTOM_GGUF_NAME).exists()) CUSTOM_GGUF_NAME else CUSTOM_LITERT_NAME
+            }
+            LocalModelProfile.NPU_NATIVE ->
+                LocalTranslationCatalog.llmArtifactFor(
+                    LocalModelProfile.NPU_NATIVE,
+                    deviceAcceleratorInfo.socFamily,
+                )?.fileName ?: LocalModelProfile.QWEN3_0_6B_FAST.fileName
+            else -> settings.selectedProfile.fileName
+        }
+        return File(modelsDir(), fileName)
+    }
 
-    fun isProfileReady(profile: LocalModelProfile): Boolean {
+    fun isProfileReady(settings: LocalTranslationSettings): Boolean {
         val visionReady = LocalTranslationCatalog.coreVisionArtifacts().all(::isArtifactInstalled)
         if (!visionReady) return false
-        return if (profile == LocalModelProfile.CUSTOM_GGUF) {
-            val file = llmModelFile(profile)
+        return if (settings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
+            val file = llmModelFile(settings)
             file.exists() && file.length() > 1_048_576L
         } else {
-            val llm = LocalTranslationCatalog.llmArtifactFor(profile) ?: return false
+            val llm = LocalTranslationCatalog.llmArtifactFor(
+                settings.selectedProfile,
+                deviceAcceleratorInfo.socFamily,
+            ) ?: return false
             isArtifactInstalled(llm)
         }
     }
@@ -101,18 +130,20 @@ class LocalModelManager @Inject constructor(
     suspend fun refreshStatus() {
         val settings = settingsRepository.localTranslationSettings.first()
         if (activeDownloadJob?.isActive != true) {
-            refreshStatusFor(settings.selectedProfile, settings.customModelDisplayName)
+            refreshStatusFor(settings)
         }
     }
 
     fun startDownload(profile: LocalModelProfile) {
         if (activeDownloadJob?.isActive == true) return
         activeDownloadJob = downloadScope.launch {
-            val required = LocalTranslationCatalog.requiredArtifactsFor(profile)
+            val required = LocalTranslationCatalog.requiredArtifactsFor(
+                profile = profile,
+                socFamily = deviceAcceleratorInfo.socFamily,
+            )
             val missing = required.filterNot(::isArtifactInstalled)
             if (missing.isEmpty()) {
-                val settings = settingsRepository.localTranslationSettings.first()
-                refreshStatusFor(profile, settings.customModelDisplayName)
+                refreshStatusFor(settingsRepository.localTranslationSettings.first())
                 return@launch
             }
 
@@ -134,11 +165,9 @@ class LocalModelManager @Inject constructor(
                     )
                     completedBeforeCurrent += artifact.expectedBytes
                 }
-                val settings = settingsRepository.localTranslationSettings.first()
-                refreshStatusFor(profile, settings.customModelDisplayName)
+                refreshStatusFor(settingsRepository.localTranslationSettings.first())
             } catch (cancel: CancellationException) {
-                val settings = settingsRepository.localTranslationSettings.first()
-                refreshStatusFor(profile, settings.customModelDisplayName)
+                refreshStatusFor(settingsRepository.localTranslationSettings.first())
                 throw cancel
             } catch (e: Exception) {
                 _installStatus.value = ModelInstallStatus.Error(
@@ -153,21 +182,20 @@ class LocalModelManager @Inject constructor(
         activeDownloadJob = null
     }
 
-    suspend fun importCustomGguf(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun importCustomModel(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val displayName = resolveDisplayName(uri) ?: "custom-translator.gguf"
-            val target = llmModelFile(LocalModelProfile.CUSTOM_GGUF)
-            val part = File(modelsDir(), "${target.name}.import")
-            if (part.exists()) part.delete()
+            val displayName = resolveDisplayName(uri) ?: "custom-model.litertlm"
+            val lowerName = displayName.lowercase()
+            val tempFile = File(modelsDir(), "custom-import.tmp")
+            if (tempFile.exists()) tempFile.delete()
 
+            val header = ByteArray(8)
+            var headerLen = 0
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val header = ByteArray(4)
-                val readHeader = input.read(header)
-                if (readHeader < 4 || !isGgufHeader(header)) {
-                    error("유효한 GGUF 모델 파일이 아닙니다.")
-                }
-                FileOutputStream(part).use { output ->
-                    output.write(header)
+                headerLen = input.read(header)
+                if (headerLen < 4) error("파일 크기가 너무 작습니다.")
+                FileOutputStream(tempFile).use { output ->
+                    output.write(header, 0, headerLen)
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val read = input.read(buffer)
@@ -178,19 +206,36 @@ class LocalModelManager @Inject constructor(
                 }
             } ?: error("선택한 파일을 열 수 없습니다.")
 
+            val isGguf = isGgufHeader(header)
+            val isLiteRt = isLiteRtModelName(lowerName) || isZipHeader(header)
+            if (!isGguf && !isLiteRt) {
+                tempFile.delete()
+                error("지원 형식(.litertlm, .task, .gguf)의 모델 파일이 아닙니다.")
+            }
+
+            val targetFileName = when {
+                isGguf -> CUSTOM_GGUF_NAME
+                lowerName.endsWith(".task") -> CUSTOM_TASK_NAME
+                else -> CUSTOM_LITERT_NAME
+            }
+            val target = File(modelsDir(), targetFileName)
+            listOf(CUSTOM_GGUF_NAME, CUSTOM_LITERT_NAME, CUSTOM_TASK_NAME).forEach { oldName ->
+                if (oldName != targetFileName) File(modelsDir(), oldName).delete()
+            }
             if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
-                part.delete()
+            if (!tempFile.renameTo(target)) {
+                tempFile.copyTo(target, overwrite = true)
+                tempFile.delete()
             }
 
             settingsRepository.updateLocalTranslationSettings {
                 it.copy(
-                    selectedProfile = LocalModelProfile.CUSTOM_GGUF,
+                    selectedProfile = LocalModelProfile.CUSTOM_LOCAL,
                     customModelDisplayName = displayName,
+                    customModelFileName = targetFileName,
                 )
             }
-            refreshStatusFor(LocalModelProfile.CUSTOM_GGUF, displayName)
+            refreshStatusFor(settingsRepository.localTranslationSettings.first())
             displayName
         }
     }
@@ -200,11 +245,14 @@ class LocalModelManager @Inject constructor(
         modelsDir().listFiles()?.forEach { file ->
             if (file.name != ".nomedia") file.delete()
         }
+        File(context.cacheDir, "litert_cache").deleteRecursively()
         val settings = settingsRepository.localTranslationSettings.first()
-        if (settings.customModelDisplayName.isNotEmpty()) {
-            settingsRepository.updateLocalTranslationSettings { it.copy(customModelDisplayName = "") }
+        if (settings.customModelDisplayName.isNotEmpty() || settings.customModelFileName.isNotEmpty()) {
+            settingsRepository.updateLocalTranslationSettings {
+                it.copy(customModelDisplayName = "", customModelFileName = "")
+            }
         }
-        refreshStatusFor(settings.selectedProfile, "")
+        refreshStatusFor(settingsRepository.localTranslationSettings.first())
     }
 
     fun totalInstalledBytes(): Long {
@@ -214,25 +262,27 @@ class LocalModelManager @Inject constructor(
             ?: 0L
     }
 
-    private fun refreshStatusFor(profile: LocalModelProfile, customName: String) {
+    private fun refreshStatusFor(settings: LocalTranslationSettings) {
+        val profile = settings.selectedProfile
         val visionMissing = LocalTranslationCatalog.coreVisionArtifacts()
             .filterNot(::isArtifactInstalled)
             .sumOf { it.expectedBytes }
         val llmMissing = when (profile) {
-            LocalModelProfile.CUSTOM_GGUF -> 0L
+            LocalModelProfile.CUSTOM_LOCAL -> 0L
             else -> {
-                val llm = LocalTranslationCatalog.llmArtifactFor(profile)
+                val llm = LocalTranslationCatalog.llmArtifactFor(profile, deviceAcceleratorInfo.socFamily)
                 if (llm != null && !isArtifactInstalled(llm)) llm.expectedBytes else 0L
             }
         }
-        val missingCustom = profile == LocalModelProfile.CUSTOM_GGUF &&
-            (!llmModelFile(profile).exists() || llmModelFile(profile).length() <= 1_048_576L)
+        val missingCustom = profile == LocalModelProfile.CUSTOM_LOCAL &&
+            (!llmModelFile(settings).exists() || llmModelFile(settings).length() <= 1_048_576L)
 
         _installStatus.value = if (visionMissing == 0L && llmMissing == 0L && !missingCustom) {
             ModelInstallStatus.Ready(
                 installedBytes = totalInstalledBytes(),
                 profile = profile,
-                customModelName = customName,
+                customModelName = settings.customModelDisplayName,
+                activeBackendHint = deviceAcceleratorInfo.recommendedLabel,
             )
         } else {
             ModelInstallStatus.NotInstalled(
@@ -332,12 +382,29 @@ class LocalModelManager @Inject constructor(
     }
 
     companion object {
+        const val CUSTOM_LITERT_NAME = "custom-translator.litertlm"
+        const val CUSTOM_TASK_NAME = "custom-translator.task"
+        const val CUSTOM_GGUF_NAME = "custom-translator.gguf"
+
         fun isGgufHeader(bytes: ByteArray): Boolean {
             return bytes.size >= 4 &&
                 bytes[0] == 0x47.toByte() &&
                 bytes[1] == 0x47.toByte() &&
                 bytes[2] == 0x55.toByte() &&
                 bytes[3] == 0x46.toByte()
+        }
+
+        fun isZipHeader(bytes: ByteArray): Boolean {
+            return bytes.size >= 4 &&
+                bytes[0] == 0x50.toByte() &&
+                bytes[1] == 0x4B.toByte() &&
+                bytes[2] == 0x03.toByte() &&
+                bytes[3] == 0x04.toByte()
+        }
+
+        fun isLiteRtModelName(fileName: String): Boolean {
+            val lower = fileName.lowercase()
+            return lower.endsWith(".litertlm") || lower.endsWith(".task")
         }
     }
 }

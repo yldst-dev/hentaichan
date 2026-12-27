@@ -10,15 +10,12 @@ object MangaTranslationPromptCodec {
     private val thinkBlockRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
     private val unclosedThinkRegex = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
     private val numberedLineRegex = Regex("""^\s*[\[\(]?(\d{1,3})[\]\).:\-\s]+\s*(.+?)\s*$""")
+    private val partialJsonPairRegex = Regex(""""(\d{1,3})"\s*:\s*"((?:[^"\\]|\\.)*)"""")
     private val codeFenceRegex = Regex("""^```(?:json)?\s*|\s*```$""", RegexOption.MULTILINE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    val systemPrompt: String = buildString {
-        append("You are a professional manga dialogue translator translating Japanese, English, or Chinese comic lines into natural colloquial Korean. ")
-        append("Preserve character tone, emotion, intimacy, and sound effects faithfully without censoring or adding commentary. ")
-        append("Keep each line concise so it fits inside a speech bubble. ")
-        append("Return ONLY a valid JSON object mapping each integer bubble ID string to its Korean translation, with no markdown or extra explanation.")
-    }
+    val systemPrompt: String =
+        "Translate comic lines faithfully into concise natural colloquial Korean. Return ONLY JSON {\"1\":\"...\"}."
 
     fun buildUserPrompt(
         bubbles: List<Pair<Int, String>>,
@@ -27,29 +24,45 @@ object MangaTranslationPromptCodec {
         disableThinking: Boolean = true,
     ): String {
         val sb = StringBuilder()
-        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(10)
+        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(6)
         if (hints.isNotEmpty()) {
-            sb.append("작품 분위기·관계 힌트: ")
-            sb.append(hints.joinToString(", "))
-            sb.append('\n')
+            sb.append("힌트: ").append(hints.joinToString(", ")).append('\n')
         }
-        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(4)
+        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(2)
         if (prev.isNotEmpty()) {
-            sb.append("직전 페이지 대사 문맥:\n")
-            prev.forEach { line ->
-                sb.append("- ").append(line.take(80)).append('\n')
-            }
+            sb.append("이전: ").append(prev.joinToString(" / ") { it.take(40) }).append('\n')
         }
-        sb.append("아래 번호별 만화 대사를 자연스러운 한국어 구어체로 번역해 JSON 객체로만 출력하세요.\n")
         for ((id, text) in bubbles) {
             val sanitized = text.replace('\n', ' ').trim()
-            sb.append("[").append(id).append("] ").append(sanitized).append('\n')
+            sb.append(id).append(": ").append(sanitized).append('\n')
         }
-        sb.append("출력 형식 예시: {\"1\":\"번역문\"}")
         if (disableThinking) {
-            sb.append("\n/no_think")
+            sb.append("/no_think")
         }
-        return sb.toString()
+        return sb.toString().trimEnd()
+    }
+
+    fun parsePartialResponse(
+        rawStream: String,
+        expectedIds: List<Int>,
+    ): Map<Int, String> {
+        val cleaned = stripThinkingAndFences(rawStream)
+        if (cleaned.isEmpty()) return emptyMap()
+        val expectedSet = expectedIds.toSet()
+        val result = LinkedHashMap<Int, String>()
+        for (match in partialJsonPairRegex.findAll(cleaned)) {
+            val id = match.groupValues[1].toIntOrNull() ?: continue
+            if (id !in expectedSet) continue
+            val rawVal = match.groupValues[2]
+            val decoded = runCatching {
+                json.decodeFromString<String>("\"$rawVal\"")
+            }.getOrDefault(rawVal).trim()
+            if (decoded.isNotEmpty()) {
+                result[id] = decoded
+            }
+        }
+        if (result.isNotEmpty()) return result
+        return parseNumberedLines(cleaned, expectedSet)
     }
 
     fun parseBatchResponse(
@@ -63,8 +76,8 @@ object MangaTranslationPromptCodec {
         val fromJson = parseJsonObjectMap(cleaned, expectedSet)
         if (fromJson.isNotEmpty()) return fromJson
 
-        val fromLines = parseNumberedLines(cleaned, expectedSet)
-        if (fromLines.isNotEmpty()) return fromLines
+        val fromPartial = parsePartialResponse(cleaned, expectedIds)
+        if (fromPartial.isNotEmpty()) return fromPartial
 
         if (expectedIds.size == 1) {
             val single = cleaned.trim().trim('"')

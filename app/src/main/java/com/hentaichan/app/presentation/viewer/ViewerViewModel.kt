@@ -12,11 +12,14 @@ import com.hentaichan.app.domain.model.GalleryDetail
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.ServerConfig
+import com.hentaichan.app.domain.translation.DeviceAcceleratorInfo
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.domain.translation.PageTranslationStatus
+import com.hentaichan.app.domain.translation.TranslatedBubbleBlock
 import com.hentaichan.app.domain.viewer.PageSlot
 import com.hentaichan.app.domain.viewer.SpreadLayoutCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -37,6 +40,7 @@ data class ViewerUiState(
     val slots: List<PageSlot> = emptyList(),
     val currentPageIndex: Int = 0,
     val readMode: ReadMode = ReadMode.RTL,
+    val manualReadModeOverride: ReadMode? = null,
     val readerSettings: ReaderSettings = ReaderSettings(),
     val showControls: Boolean = false,
     val isOfflineSource: Boolean = false,
@@ -45,8 +49,9 @@ data class ViewerUiState(
     val isTranslationEnabled: Boolean = false,
     val isPeekingOriginal: Boolean = false,
     val translationSettings: LocalTranslationSettings = LocalTranslationSettings(),
+    val deviceAcceleratorInfo: DeviceAcceleratorInfo? = null,
     val modelInstallStatus: ModelInstallStatus = ModelInstallStatus.NotInstalled(
-        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_1_7B),
+        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_0_6B_FAST),
     ),
     val pageTranslations: Map<Int, PageTranslationStatus> = emptyMap(),
     val isModelSetupSheetOpen: Boolean = false,
@@ -65,6 +70,7 @@ sealed interface ViewerIntent {
     data class SetPeekingOriginal(val peeking: Boolean) : ViewerIntent
     data object DismissModelSetupSheet : ViewerIntent
     data class SelectTranslationProfile(val profile: LocalModelProfile) : ViewerIntent
+    data class SelectAccelerationMode(val mode: HardwareAccelerationMode) : ViewerIntent
     data object StartModelDownload : ViewerIntent
     data object CancelModelDownload : ViewerIntent
 }
@@ -87,6 +93,7 @@ class ViewerViewModel @Inject constructor(
         ViewerUiState(
             galleryId = galleryId,
             currentPageIndex = initialPageArg.coerceAtLeast(0),
+            deviceAcceleratorInfo = localModelManager.deviceAcceleratorInfo,
         ),
     )
     val uiState: StateFlow<ViewerUiState> = _uiState.asStateFlow()
@@ -98,6 +105,9 @@ class ViewerViewModel @Inject constructor(
         observeReaderSettings()
         observeTranslationState()
         loadGallery()
+        viewModelScope.launch {
+            translationOrchestrator.prewarmIfReady()
+        }
     }
 
     private fun observeReaderSettings() {
@@ -112,8 +122,9 @@ class ViewerViewModel @Inject constructor(
     private fun observeTranslationState() {
         viewModelScope.launch {
             settingsRepository.localTranslationSettings.collect { settings ->
-                val prevSignature = _uiState.value.translationSettings.modelSignature()
-                val changed = prevSignature != settings.modelSignature()
+                val socFamily = localModelManager.deviceAcceleratorInfo.socFamily
+                val prevSignature = _uiState.value.translationSettings.modelSignature(socFamily)
+                val changed = prevSignature != settings.modelSignature(socFamily)
                 _uiState.update { state ->
                     state.copy(
                         translationSettings = settings,
@@ -170,7 +181,7 @@ class ViewerViewModel @Inject constructor(
                     .filter { it.namespace in HINT_NAMESPACES }
                     .map { it.canonical }
                 galleryTagHintsKorean = runCatching {
-                    galleryRepository.localizeTags(hintCanonicals).values.distinct().take(10)
+                    galleryRepository.localizeTags(hintCanonicals).values.distinct().take(6)
                 }.getOrDefault(emptyList())
 
                 _uiState.update {
@@ -220,7 +231,13 @@ class ViewerViewModel @Inject constructor(
                         doublePageEnabled = intent.mode == ReadMode.DOUBLE_PAGE,
                     )
                 } ?: emptyList()
-                _uiState.update { it.copy(readMode = intent.mode, slots = slots) }
+                _uiState.update {
+                    it.copy(
+                        readMode = intent.mode,
+                        manualReadModeOverride = intent.mode,
+                        slots = slots,
+                    )
+                }
                 viewModelScope.launch {
                     settingsRepository.updateReaderSettings { it.copy(defaultReadMode = intent.mode) }
                 }
@@ -259,6 +276,13 @@ class ViewerViewModel @Inject constructor(
                     }
                 }
             }
+            is ViewerIntent.SelectAccelerationMode -> {
+                viewModelScope.launch {
+                    settingsRepository.updateLocalTranslationSettings {
+                        it.copy(accelerationMode = intent.mode)
+                    }
+                }
+            }
             ViewerIntent.StartModelDownload -> {
                 localModelManager.startDownload(_uiState.value.translationSettings.selectedProfile)
             }
@@ -275,8 +299,7 @@ class ViewerViewModel @Inject constructor(
             _uiState.update { it.copy(isTranslationEnabled = false, isPeekingOriginal = false) }
             return
         }
-        val profile = state.translationSettings.selectedProfile
-        if (!localModelManager.isProfileReady(profile)) {
+        if (!localModelManager.isProfileReady(state.translationSettings)) {
             _uiState.update { it.copy(isModelSetupSheetOpen = true) }
             return
         }
@@ -317,6 +340,7 @@ class ViewerViewModel @Inject constructor(
                 if (!force && existing is PageTranslationStatus.Completed) continue
 
                 val page = detail.pages.getOrNull(pageIdx) ?: continue
+                var latestPartial: List<TranslatedBubbleBlock> = emptyList()
                 updatePageStatus(pageIdx, PageTranslationStatus.Running("준비 중"))
 
                 val prevLines = extractPreviousContext(pageIdx)
@@ -330,7 +354,19 @@ class ViewerViewModel @Inject constructor(
                         previousPageLines = prevLines,
                         forceRefresh = force,
                         onStageChanged = { stage ->
-                            updatePageStatus(pageIdx, PageTranslationStatus.Running(stage))
+                            updatePageStatus(
+                                pageIdx,
+                                PageTranslationStatus.Running(stage, latestPartial),
+                            )
+                        },
+                        onPartialBlocks = { partial ->
+                            latestPartial = partial
+                            val currentStage = (_uiState.value.pageTranslations[pageIdx] as? PageTranslationStatus.Running)
+                                ?.stageLabel ?: "가속 번역 중"
+                            updatePageStatus(
+                                pageIdx,
+                                PageTranslationStatus.Running(currentStage, partial),
+                            )
                         },
                     )
                     updatePageStatus(pageIdx, PageTranslationStatus.Completed(result))
@@ -354,7 +390,7 @@ class ViewerViewModel @Inject constructor(
         if (pageIdx <= 0) return emptyList()
         val prevStatus = _uiState.value.pageTranslations[pageIdx - 1]
         return if (prevStatus is PageTranslationStatus.Completed) {
-            prevStatus.result.blocks.takeLast(4).map { it.translatedText }
+            prevStatus.result.blocks.takeLast(2).map { it.translatedText }
         } else {
             emptyList()
         }

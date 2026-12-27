@@ -22,13 +22,25 @@ import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.SavedExploreQuery
 import com.hentaichan.app.domain.model.SavedExploreQueryCodec
 import com.hentaichan.app.domain.security.PinHasher
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.update.AppUpdateSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -76,7 +88,9 @@ class SettingsRepository @Inject constructor(
         val TAG_SEED_VERSION = intPreferencesKey("tag_seed_version")
 
         val TRANSLATION_MODEL_PROFILE = stringPreferencesKey("translation_model_profile")
+        val TRANSLATION_ACCELERATION_MODE = stringPreferencesKey("translation_acceleration_mode")
         val TRANSLATION_CUSTOM_MODEL_NAME = stringPreferencesKey("translation_custom_model_name")
+        val TRANSLATION_CUSTOM_MODEL_FILE = stringPreferencesKey("translation_custom_model_file")
         val TRANSLATION_AUTO_PREFETCH = booleanPreferencesKey("translation_auto_prefetch")
         val TRANSLATION_CONFIDENCE = floatPreferencesKey("translation_confidence")
         val TRANSLATION_THREADS = intPreferencesKey("translation_threads")
@@ -117,14 +131,31 @@ class SettingsRepository @Inject constructor(
         )
     }
 
-    val privacySettings: Flow<PrivacySettings> = context.settingsDataStore.data.map { prefs ->
-        PrivacySettings(
-            flagSecureEnabled = prefs[Keys.FLAG_SECURE] ?: true,
-            incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-            hasPinConfigured = !prefs[Keys.PIN_HASH].isNullOrBlank() && !prefs[Keys.PIN_SALT].isNullOrBlank(),
-        )
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val privacyWriteMutex = Mutex()
+    private val privacyRevision = AtomicLong(0L)
+    @Volatile
+    private var isPrivacyHydrated = false
+    private val _privacySettings = MutableStateFlow(PrivacySettings())
+
+    init {
+        persistenceScope.launch {
+            context.settingsDataStore.data.collect { prefs ->
+                val diskState = PrivacySettings(
+                    flagSecureEnabled = prefs[Keys.FLAG_SECURE] ?: true,
+                    incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
+                    biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+                    hasPinConfigured = !prefs[Keys.PIN_HASH].isNullOrBlank() && !prefs[Keys.PIN_SALT].isNullOrBlank(),
+                )
+                if (privacyRevision.get() == 0L || _privacySettings.value == diskState) {
+                    _privacySettings.value = diskState
+                    isPrivacyHydrated = true
+                }
+            }
+        }
     }
+
+    val privacySettings: StateFlow<PrivacySettings> = _privacySettings.asStateFlow()
 
     val updateSettings: Flow<AppUpdateSettings> = context.settingsDataStore.data.map { prefs ->
         AppUpdateSettings(
@@ -144,11 +175,23 @@ class SettingsRepository @Inject constructor(
     }
 
     val localTranslationSettings: Flow<LocalTranslationSettings> = context.settingsDataStore.data.map { prefs ->
-        LocalTranslationSettings(
-            selectedProfile = prefs[Keys.TRANSLATION_MODEL_PROFILE]?.let { name ->
+        val rawProfile = prefs[Keys.TRANSLATION_MODEL_PROFILE]
+        val profile = when (rawProfile) {
+            "QWEN3_1_7B", "QWEN3_4B" -> LocalModelProfile.QWEN3_1_7B_BALANCED
+            "CUSTOM_GGUF" -> LocalModelProfile.CUSTOM_LOCAL
+            else -> rawProfile?.let { name ->
                 LocalModelProfile.entries.firstOrNull { it.name == name }
-            } ?: LocalModelProfile.QWEN3_1_7B,
+            } ?: LocalModelProfile.QWEN3_0_6B_FAST
+        }
+        val accelMode = prefs[Keys.TRANSLATION_ACCELERATION_MODE]?.let { name ->
+            HardwareAccelerationMode.entries.firstOrNull { it.name == name }
+        } ?: HardwareAccelerationMode.AUTO
+
+        LocalTranslationSettings(
+            selectedProfile = profile,
+            accelerationMode = accelMode,
             customModelDisplayName = prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME].orEmpty(),
+            customModelFileName = prefs[Keys.TRANSLATION_CUSTOM_MODEL_FILE].orEmpty(),
             autoPrefetchNextPages = prefs[Keys.TRANSLATION_AUTO_PREFETCH] ?: true,
             confidenceThreshold = (prefs[Keys.TRANSLATION_CONFIDENCE] ?: 0.28f).coerceIn(0.15f, 0.70f),
             threadCount = (prefs[Keys.TRANSLATION_THREADS] ?: 4).coerceIn(2, 8),
@@ -171,7 +214,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.PROXY_MODE] = updated.proxyMode.name
             prefs[Keys.PROXY_HOST] = updated.proxyHost.trim()
             prefs[Keys.PROXY_PORT] = updated.proxyPort.coerceIn(0, 65535)
-            prefs[Keys.MAX_CONCURRENT_IMAGES] = updated.maxConcurrentImageDownloads.coerceIn(1, 8)
+            prefs[Keys.MAX_CONCURRENT_IMAGES] = updated.maxConcurrentImageDownloads.coerceIn(2, 16)
         }
     }
 
@@ -188,31 +231,57 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    suspend fun setFlagSecure(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.FLAG_SECURE] = enabled }
+    fun setFlagSecure(enabled: Boolean) {
+        updatePrivacyOptimistic { it.copy(flagSecureEnabled = enabled) }
+        persistPrivacyAsync { it[Keys.FLAG_SECURE] = enabled }
     }
 
-    suspend fun setIncognitoMode(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.INCOGNITO_MODE] = enabled }
+    fun setIncognitoMode(enabled: Boolean) {
+        updatePrivacyOptimistic { it.copy(incognitoMode = enabled) }
+        persistPrivacyAsync { it[Keys.INCOGNITO_MODE] = enabled }
     }
 
-    suspend fun setBiometricLock(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
+    fun toggleQuickPrivacyMode(): Boolean {
+        val nextIncognito = !_privacySettings.value.incognitoMode
+        updatePrivacyOptimistic { current ->
+            current.copy(
+                incognitoMode = nextIncognito,
+                flagSecureEnabled = if (nextIncognito) true else current.flagSecureEnabled,
+            )
+        }
+        persistPrivacyAsync { prefs ->
+            prefs[Keys.INCOGNITO_MODE] = nextIncognito
+            if (nextIncognito) {
+                prefs[Keys.FLAG_SECURE] = true
+            }
+        }
+        return nextIncognito
+    }
+
+    fun setBiometricLock(enabled: Boolean) {
+        updatePrivacyOptimistic { it.copy(biometricLockEnabled = enabled) }
+        persistPrivacyAsync { it[Keys.BIOMETRIC_LOCK] = enabled }
     }
 
     suspend fun setPin(pin: String) {
         val hashed = PinHasher.hashPin(pin)
-        context.settingsDataStore.edit {
-            it[Keys.PIN_HASH] = hashed.hashBase64
-            it[Keys.PIN_SALT] = hashed.saltBase64
+        updatePrivacyOptimistic { it.copy(hasPinConfigured = true) }
+        privacyWriteMutex.withLock {
+            context.settingsDataStore.edit {
+                it[Keys.PIN_HASH] = hashed.hashBase64
+                it[Keys.PIN_SALT] = hashed.saltBase64
+            }
         }
     }
 
     suspend fun clearPin() {
-        context.settingsDataStore.edit {
-            it.remove(Keys.PIN_HASH)
-            it.remove(Keys.PIN_SALT)
-            it[Keys.BIOMETRIC_LOCK] = false
+        updatePrivacyOptimistic { it.copy(hasPinConfigured = false, biometricLockEnabled = false) }
+        privacyWriteMutex.withLock {
+            context.settingsDataStore.edit {
+                it.remove(Keys.PIN_HASH)
+                it.remove(Keys.PIN_SALT)
+                it[Keys.BIOMETRIC_LOCK] = false
+            }
         }
     }
 
@@ -224,7 +293,24 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun isIncognitoEnabled(): Boolean {
+        if (isPrivacyHydrated || privacyRevision.get() > 0L) {
+            return _privacySettings.value.incognitoMode
+        }
         return context.settingsDataStore.data.first()[Keys.INCOGNITO_MODE] ?: false
+    }
+
+    private fun updatePrivacyOptimistic(transform: (PrivacySettings) -> PrivacySettings) {
+        privacyRevision.incrementAndGet()
+        isPrivacyHydrated = true
+        _privacySettings.update(transform)
+    }
+
+    private fun persistPrivacyAsync(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        persistenceScope.launch {
+            privacyWriteMutex.withLock {
+                context.settingsDataStore.edit(block)
+            }
+        }
     }
 
     suspend fun loadExploreQuery(): SavedExploreQuery? {
@@ -316,7 +402,9 @@ class SettingsRepository @Inject constructor(
         val updated = transform(current)
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TRANSLATION_MODEL_PROFILE] = updated.selectedProfile.name
+            prefs[Keys.TRANSLATION_ACCELERATION_MODE] = updated.accelerationMode.name
             prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME] = updated.customModelDisplayName.trim()
+            prefs[Keys.TRANSLATION_CUSTOM_MODEL_FILE] = updated.customModelFileName.trim()
             prefs[Keys.TRANSLATION_AUTO_PREFETCH] = updated.autoPrefetchNextPages
             prefs[Keys.TRANSLATION_CONFIDENCE] = updated.confidenceThreshold.coerceIn(0.15f, 0.70f)
             prefs[Keys.TRANSLATION_THREADS] = updated.threadCount.coerceIn(2, 8)

@@ -102,13 +102,13 @@ class DetailViewModel @Inject constructor(
 
     init {
         observeLocalState()
-        if (initialGalleryId > 0L) {
+        if (initialGalleryId != 0L) {
             loadDetail(initialGalleryId)
         }
     }
 
     fun selectGallery(targetGalleryId: Long) {
-        if (targetGalleryId <= 0L) return
+        if (targetGalleryId == 0L) return
         if (activeGalleryId.value == targetGalleryId && _uiState.value.detail?.gallery?.id == targetGalleryId) {
             return
         }
@@ -126,7 +126,7 @@ class DetailViewModel @Inject constructor(
     private fun observeLocalState() {
         viewModelScope.launch {
             activeGalleryId
-                .filter { it > 0L }
+                .filter { it != 0L }
                 .flatMapLatest { gid ->
                     combine(
                         libraryRepository.observeReadingProgress(gid),

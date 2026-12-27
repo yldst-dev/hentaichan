@@ -7,40 +7,54 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
-import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowMetricsCalculator
+import kotlin.math.roundToInt
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.update.AppUpdateChecker
 import com.hentaichan.app.data.update.AppUpdateInstaller
@@ -78,36 +92,58 @@ class MainActivity : FragmentActivity() {
     lateinit var volumeKeyDispatcher: VolumeKeyDispatcher
 
     private val isUnlockedState = MutableStateFlow(false)
+    private val isPrivacyCurtainState = MutableStateFlow(false)
 
-    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        applyFlagSecure(true)
 
         setContent {
             val privacySettings by settingsRepository.privacySettings
-                .collectAsStateWithLifecycle(initialValue = PrivacySettings())
+                .collectAsStateWithLifecycle()
             val hapticsEnabled by settingsRepository.hapticsEnabled
                 .collectAsStateWithLifecycle(initialValue = true)
             val availableUpdate by appUpdateChecker.availableUpdate.collectAsStateWithLifecycle()
             val updateInstallState by appUpdateChecker.installState.collectAsStateWithLifecycle()
             val isUnlocked by isUnlockedState.collectAsStateWithLifecycle()
+            val isPrivacyCurtainActive by isPrivacyCurtainState.collectAsStateWithLifecycle()
             val appScope = rememberCoroutineScope()
             val rootView = LocalView.current
             val appHaptics = remember(rootView, hapticsEnabled) {
                 AppHaptics(view = rootView, enabled = hapticsEnabled)
             }
-            val windowSizeClass = calculateWindowSizeClass(this)
+            val configuration = LocalConfiguration.current
+            val density = LocalDensity.current.density
+            val windowBounds = remember(this, configuration) {
+                WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(this).bounds
+            }
+            val safeDensity = density.coerceAtLeast(1f)
+            val windowWidthDp = remember(windowBounds, safeDensity) {
+                (windowBounds.width() / safeDensity).roundToInt()
+            }
+            val windowHeightDp = remember(windowBounds, safeDensity) {
+                (windowBounds.height() / safeDensity).roundToInt()
+            }
+            val windowWidthSizeClass = remember(windowWidthDp) {
+                FoldPostureCalculator.widthSizeClassForDp(windowWidthDp)
+            }
             val windowLayoutInfo by remember(this) {
                 WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this)
             }.collectAsStateWithLifecycle(initialValue = null)
-            val density = LocalDensity.current.density
-            val foldPosture = remember(windowSizeClass.widthSizeClass, windowLayoutInfo, density) {
+            val foldPosture = remember(
+                windowWidthSizeClass,
+                windowLayoutInfo,
+                safeDensity,
+                windowWidthDp,
+                windowHeightDp,
+            ) {
                 FoldPostureCalculator.calculate(
-                    widthSizeClass = windowSizeClass.widthSizeClass,
+                    widthSizeClass = windowWidthSizeClass,
                     layoutInfo = windowLayoutInfo,
-                    density = density,
+                    density = safeDensity,
+                    windowWidthDp = windowWidthDp,
+                    windowHeightDp = windowHeightDp,
                 )
             }
 
@@ -115,12 +151,8 @@ class MainActivity : FragmentActivity() {
                 appUpdateChecker.checkForUpdate(manual = false)
             }
 
-            LaunchedEffect(privacySettings.flagSecureEnabled) {
-                if (privacySettings.flagSecureEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
+            LaunchedEffect(privacySettings.flagSecureEnabled, privacySettings.incognitoMode) {
+                applyFlagSecure(privacySettings.flagSecureEnabled || privacySettings.incognitoMode)
             }
 
             CompositionLocalProvider(
@@ -130,7 +162,22 @@ class MainActivity : FragmentActivity() {
                 HentaiChanTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
                         HentaiChanRootApp(
-                            windowWidthSizeClass = windowSizeClass.widthSizeClass,
+                            windowWidthSizeClass = windowWidthSizeClass,
+                            isPrivacyModeActive = privacySettings.incognitoMode,
+                            onTogglePrivacyMode = {
+                                val next = settingsRepository.toggleQuickPrivacyMode()
+                                applyFlagSecure(next || settingsRepository.privacySettings.value.flagSecureEnabled)
+                                appHaptics.toggle(next)
+                            },
+                            onTriggerPrivacyShield = {
+                                appHaptics.confirm()
+                                applyFlagSecure(true)
+                                if (privacySettings.isAppLockEnabled) {
+                                    isUnlockedState.value = false
+                                } else {
+                                    isPrivacyCurtainState.value = true
+                                }
+                            },
                             loadInitialTabName = { settingsRepository.loadLastMainTab() },
                             onPersistTabName = { tabName -> settingsRepository.setLastMainTab(tabName) },
                         )
@@ -141,7 +188,17 @@ class MainActivity : FragmentActivity() {
                                 activity = this@MainActivity,
                                 privacySettings = privacySettings,
                                 onVerifyPin = { pin -> settingsRepository.verifyPin(pin) },
-                                onUnlocked = { isUnlockedState.value = true },
+                                onUnlocked = {
+                                    isUnlockedState.value = true
+                                    isPrivacyCurtainState.value = false
+                                },
+                            )
+                        } else if (isPrivacyCurtainActive) {
+                            QuickPrivacyCurtainOverlay(
+                                onDismiss = {
+                                    appHaptics.tick()
+                                    isPrivacyCurtainState.value = false
+                                },
                             )
                         } else {
                             availableUpdate?.let { update ->
@@ -210,6 +267,19 @@ class MainActivity : FragmentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun applyFlagSecure(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        runCatching {
+            if (window.decorView.isAttachedToWindow) {
+                windowManager.updateViewLayout(window.decorView, window.attributes)
+            }
+        }
+    }
+
     private fun openVerifiedUpdateUrl(url: String) {
         if (!UpdateFeedParser.isSafeHttpsUrl(url)) return
         runCatching {
@@ -217,6 +287,44 @@ class MainActivity : FragmentActivity() {
                 addCategory(Intent.CATEGORY_BROWSABLE)
             }
             startActivity(intent)
+        }
+    }
+}
+
+@Composable
+private fun QuickPrivacyCurtainOverlay(
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { onDismiss() })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(32.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VisibilityOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(40.dp),
+            )
+            Text(
+                text = "프라이버시 가림막 활성화됨",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "화면을 두 번 탭하면 돌아갑니다",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

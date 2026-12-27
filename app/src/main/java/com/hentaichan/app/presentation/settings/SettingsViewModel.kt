@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hentaichan.app.BuildConfig
+import com.hentaichan.app.data.importer.ExternalLibraryImporter
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
@@ -19,6 +20,8 @@ import com.hentaichan.app.domain.model.PrivacySettings
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.ReaderSettings
+import com.hentaichan.app.domain.translation.DeviceAcceleratorInfo
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
@@ -54,8 +57,9 @@ data class SettingsUiState(
     val tagDictionaryCount: Int = 0,
     val isSyncingTags: Boolean = false,
     val translationSettings: LocalTranslationSettings = LocalTranslationSettings(),
+    val deviceAcceleratorInfo: DeviceAcceleratorInfo? = null,
     val translationInstallStatus: ModelInstallStatus = ModelInstallStatus.NotInstalled(
-        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_1_7B),
+        missingBytes = LocalTranslationCatalog.totalDownloadBytes(LocalModelProfile.QWEN3_0_6B_FAST),
     ),
     val translationCachedPages: Int = 0,
     val isImportingCustomModel: Boolean = false,
@@ -85,6 +89,9 @@ sealed interface SettingsIntent {
     data object SyncTagDictionary : SettingsIntent
     data class ExportBackupToUri(val uri: Uri) : SettingsIntent
     data class ImportBackupFromUri(val uri: Uri) : SettingsIntent
+    data class ImportExternalBookmarksUri(val uri: Uri) : SettingsIntent
+    data class ImportExternalFolderUri(val treeUri: Uri) : SettingsIntent
+    data class ImportExternalArchivesUris(val uris: List<Uri>) : SettingsIntent
 
     data class ToggleAutoUpdateCheck(val enabled: Boolean) : SettingsIntent
     data object CheckForUpdateNow : SettingsIntent
@@ -94,10 +101,11 @@ sealed interface SettingsIntent {
     data class SetAllMasterFilters(val enabled: Boolean) : SettingsIntent
 
     data class SelectTranslationProfile(val profile: LocalModelProfile) : SettingsIntent
+    data class SelectTranslationAcceleration(val mode: HardwareAccelerationMode) : SettingsIntent
     data object StartTranslationModelDownload : SettingsIntent
     data object CancelTranslationModelDownload : SettingsIntent
     data object DeleteTranslationModels : SettingsIntent
-    data class ImportCustomGgufUri(val uri: Uri) : SettingsIntent
+    data class ImportCustomModelUri(val uri: Uri) : SettingsIntent
     data class ToggleTranslationPrefetch(val enabled: Boolean) : SettingsIntent
     data class SetTranslationThreads(val threads: Int) : SettingsIntent
     data class SetTranslationConfidence(val confidence: Float) : SettingsIntent
@@ -118,6 +126,7 @@ class SettingsViewModel @Inject constructor(
     private val appUpdateChecker: AppUpdateChecker,
     private val localModelManager: LocalModelManager,
     private val translationOrchestrator: MangaTranslationOrchestrator,
+    private val externalLibraryImporter: ExternalLibraryImporter,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -167,6 +176,7 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { current ->
                     current.copy(
                         translationSettings = transSettings,
+                        deviceAcceleratorInfo = localModelManager.deviceAcceleratorInfo,
                         translationInstallStatus = installStatus,
                         translationCachedPages = cachedCount,
                     )
@@ -216,13 +226,13 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.ToggleAutoDoublePageOnUnfold -> viewModelScope.launch {
                 settingsRepository.updateReaderSettings { it.copy(autoDoublePageOnUnfold = intent.enabled) }
             }
-            is SettingsIntent.ToggleFlagSecure -> viewModelScope.launch {
+            is SettingsIntent.ToggleFlagSecure -> {
                 settingsRepository.setFlagSecure(intent.enabled)
             }
-            is SettingsIntent.ToggleIncognito -> viewModelScope.launch {
+            is SettingsIntent.ToggleIncognito -> {
                 settingsRepository.setIncognitoMode(intent.enabled)
             }
-            is SettingsIntent.ToggleBiometricLock -> viewModelScope.launch {
+            is SettingsIntent.ToggleBiometricLock -> {
                 settingsRepository.setBiometricLock(intent.enabled)
             }
             is SettingsIntent.SavePin -> viewModelScope.launch {
@@ -279,6 +289,45 @@ class SettingsViewModel @Inject constructor(
                     _effects.emit(SettingsEffect.ShowMessage("백업 복원 실패: ${e.localizedMessage}"))
                 }
             }
+            is SettingsIntent.ImportExternalBookmarksUri -> viewModelScope.launch {
+                externalLibraryImporter.importBookmarksFromUri(intent.uri)
+                    .onSuccess { summary ->
+                        _effects.emit(
+                            SettingsEffect.ShowMessage(
+                                "${summary.sourceFormat}에서 북마크 ${summary.importedCount}건을 가져왔습니다.",
+                            ),
+                        )
+                    }
+                    .onFailure { e ->
+                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "외부 북마크 가져오기 실패"))
+                    }
+            }
+            is SettingsIntent.ImportExternalFolderUri -> viewModelScope.launch {
+                externalLibraryImporter.importMangaFromTreeUri(intent.treeUri)
+                    .onSuccess { summary ->
+                        _effects.emit(
+                            SettingsEffect.ShowMessage(
+                                "만화 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 오프라인 보관함으로 가져왔습니다.",
+                            ),
+                        )
+                    }
+                    .onFailure { e ->
+                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "만화 폴더 가져오기 실패"))
+                    }
+            }
+            is SettingsIntent.ImportExternalArchivesUris -> viewModelScope.launch {
+                externalLibraryImporter.importMangaArchives(intent.uris)
+                    .onSuccess { summary ->
+                        _effects.emit(
+                            SettingsEffect.ShowMessage(
+                                "압축 파일 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
+                            ),
+                        )
+                    }
+                    .onFailure { e ->
+                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "압축 파일 가져오기 실패"))
+                    }
+            }
             is SettingsIntent.ToggleAutoUpdateCheck -> viewModelScope.launch {
                 settingsRepository.setAutoUpdateCheck(intent.enabled)
             }
@@ -313,6 +362,12 @@ class SettingsViewModel @Inject constructor(
                     it.copy(selectedProfile = intent.profile)
                 }
             }
+            is SettingsIntent.SelectTranslationAcceleration -> viewModelScope.launch {
+                translationOrchestrator.releaseMemory()
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(accelerationMode = intent.mode)
+                }
+            }
             SettingsIntent.StartTranslationModelDownload -> {
                 localModelManager.startDownload(_uiState.value.translationSettings.selectedProfile)
             }
@@ -324,14 +379,14 @@ class SettingsViewModel @Inject constructor(
                 localModelManager.deleteAllModels()
                 _effects.emit(SettingsEffect.ShowMessage("설치된 로컬 번역 모델을 모두 삭제했습니다."))
             }
-            is SettingsIntent.ImportCustomGgufUri -> viewModelScope.launch {
+            is SettingsIntent.ImportCustomModelUri -> viewModelScope.launch {
                 _uiState.update { it.copy(isImportingCustomModel = true) }
-                localModelManager.importCustomGguf(intent.uri)
+                localModelManager.importCustomModel(intent.uri)
                     .onSuccess { name ->
                         _effects.emit(SettingsEffect.ShowMessage("사용자 모델 불러오기 완료: $name"))
                     }
                     .onFailure { e ->
-                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "GGUF 모델을 불러오지 못했습니다."))
+                        _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "모델 파일을 불러오지 못했습니다."))
                     }
                 _uiState.update { it.copy(isImportingCustomModel = false) }
             }

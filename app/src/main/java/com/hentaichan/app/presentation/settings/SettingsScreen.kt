@@ -70,6 +70,7 @@ import com.hentaichan.app.domain.model.DohProvider
 import com.hentaichan.app.domain.model.MasterFilterPreset
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.ModelInstallStatus
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
@@ -111,11 +112,35 @@ fun SettingsScreen(
         }
     }
 
-    val ggufImportLauncher = rememberLauncherForActivityResult(
+    val modelImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            viewModel.onIntent(SettingsIntent.ImportCustomGgufUri(uri))
+            viewModel.onIntent(SettingsIntent.ImportCustomModelUri(uri))
+        }
+    }
+
+    val externalBookmarkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(SettingsIntent.ImportExternalBookmarksUri(uri))
+        }
+    }
+
+    val externalFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(SettingsIntent.ImportExternalFolderUri(uri))
+        }
+    }
+
+    val externalArchiveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onIntent(SettingsIntent.ImportExternalArchivesUris(uris))
         }
     }
 
@@ -263,12 +288,12 @@ fun SettingsScreen(
                 }
 
                 val concurrentSliderState = rememberSliderState(
-                    uiState.bypassConfig.maxConcurrentImageDownloads.toFloat(),
-                    6,
-                    1f..8f,
+                    uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f),
+                    13,
+                    2f..16f,
                 )
                 LaunchedEffect(uiState.bypassConfig.maxConcurrentImageDownloads) {
-                    val target = uiState.bypassConfig.maxConcurrentImageDownloads.toFloat()
+                    val target = uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f)
                     if (concurrentSliderState.value != target) concurrentSliderState.value = target
                 }
                 Column {
@@ -308,12 +333,26 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsSectionCard(title = "로컬 만화 번역 (온디바이스 AI)", icon = Icons.Rounded.AutoAwesome) {
+            SettingsSectionCard(title = "로컬 만화 번역 (NPU · GPU 가속)", icon = Icons.Rounded.AutoAwesome) {
                 Text(
-                    text = "RT-DETR 말풍선 탐지(11MB) + CharSpot 만화 OCR(13MB) + Qwen3 로컬 LLM으로 100% 기기 내에서 번역합니다.",
+                    text = "RT-DETR NNAPI + CharSpot OCR + LiteRT-LM(NPU → GPU → YNNPACK) 스트리밍 가속으로 기기 내에서 빠르게 번역합니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                uiState.deviceAcceleratorInfo?.let { info ->
+                    Surface(
+                        shape = ExpressiveShapeTokens.Pill,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = "${info.socFamily.displayLabel} · ${info.recommendedLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
 
                 Text("번역 모델 프로파일", style = MaterialTheme.typography.labelLarge)
                 ExpressiveConnectedToggleGroup(
@@ -329,9 +368,17 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
+                Text("하드웨어 가속 엔진", style = MaterialTheme.typography.labelLarge)
+                ExpressiveConnectedToggleGroup(
+                    options = HardwareAccelerationMode.entries,
+                    selected = uiState.translationSettings.accelerationMode,
+                    labelProvider = { it.shortLabel },
+                    onSelect = { viewModel.onIntent(SettingsIntent.SelectTranslationAcceleration(it)) },
+                )
+
                 when (val status = uiState.translationInstallStatus) {
                     is ModelInstallStatus.Ready -> {
-                        val modelLabel = if (status.profile == LocalModelProfile.CUSTOM_GGUF && status.customModelName.isNotBlank()) {
+                        val modelLabel = if (status.profile == LocalModelProfile.CUSTOM_LOCAL && status.customModelName.isNotBlank()) {
                             "${status.customModelName} (${formatByteSize(status.installedBytes)})"
                         } else {
                             "${status.profile.displayName} 준비 완료 · ${formatByteSize(status.installedBytes)}"
@@ -362,7 +409,7 @@ fun SettingsScreen(
                     }
                     is ModelInstallStatus.NotInstalled -> {
                         val msg = if (status.missingCustomModel && status.missingBytes == 0L) {
-                            "탐지·OCR 준비 완료 — 아래에서 GGUF 모델 파일을 선택해 주세요."
+                            "탐지·OCR 준비 완료 — 아래에서 .litertlm 또는 .gguf 파일을 선택해 주세요."
                         } else {
                             "미설치 · 다운로드 필요 용량 ${formatByteSize(status.missingBytes)}"
                         }
@@ -406,18 +453,18 @@ fun SettingsScreen(
                             Text("모델 다운로드")
                         }
                     }
-                    if (uiState.translationSettings.selectedProfile == LocalModelProfile.CUSTOM_GGUF) {
+                    if (uiState.translationSettings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
                         FilledTonalButton(
                             onClick = {
                                 haptics.click()
-                                ggufImportLauncher.launch(arrayOf("*/*"))
+                                modelImportLauncher.launch(arrayOf("*/*"))
                             },
                             enabled = !uiState.isImportingCustomModel,
                             shape = ExpressiveShapeTokens.Pill,
                             elevation = ShadowlessDefaults.buttonElevation(),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (uiState.isImportingCustomModel) "복사 중..." else "GGUF 불러오기")
+                            Text(if (uiState.isImportingCustomModel) "복사 중..." else "모델 불러오기")
                         }
                     }
                     if (uiState.translationInstallStatus is ModelInstallStatus.Ready) {
@@ -597,7 +644,7 @@ fun SettingsScreen(
                 )
                 SettingsSwitchRow(
                     title = "폴더블 펼침 시 자동 양면 보기",
-                    subtitle = "화면이 펼쳐지거나 북 모드일 때 힌지 기준으로 2페이지를 모아봅니다.",
+                    subtitle = "가로 펼침 또는 북 모드에서 자동으로 2페이지를 모아봅니다. 뷰어에서 직접 모드를 고르면 회전해도 유지됩니다.",
                     checked = uiState.readerSettings.autoDoublePageOnUnfold,
                     onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleAutoDoublePageOnUnfold(it)) },
                 )
@@ -647,9 +694,9 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsSectionCard(title = "데이터 백업 및 복원 (JSON)", icon = Icons.Rounded.Backup) {
+            SettingsSectionCard(title = "데이터 백업 · 복원 및 외부 가져오기", icon = Icons.Rounded.Backup) {
                 Text(
-                    text = "북마크 폴더, 북마크, 읽기 기록, 글로벌 블랙리스트를 JSON 파일로 내보내거나 복원합니다.",
+                    text = "JSON 백업/복원과 더불어 Mihon·Tachiyomi(.tachibk), Violet·EhViewer(.db/.json), 다운로드 폴더 및 CBZ/ZIP 만화를 가져올 수 있습니다.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -669,6 +716,42 @@ fun SettingsScreen(
                     ) {
                         Text("백업 복원")
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            externalBookmarkLauncher.launch(arrayOf("*/*"))
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("다른 앱 북마크")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.click()
+                            externalFolderLauncher.launch(null)
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("만화 폴더")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptics.click()
+                        externalArchiveLauncher.launch(
+                            arrayOf("application/zip", "application/vnd.comicbook+zip", "*/*"),
+                        )
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("압축 파일(.cbz · .zip) 가져오기")
                 }
             }
 

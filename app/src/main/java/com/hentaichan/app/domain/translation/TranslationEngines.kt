@@ -8,6 +8,7 @@ interface BubbleDetectorEngine {
         bitmap: Bitmap,
         confidenceThreshold: Float,
         direction: ReadingDirection,
+        useHardwareAccelerator: Boolean = true,
     ): List<DetectedBubble>
 
     fun release()
@@ -24,13 +25,23 @@ interface MangaOcrEngine {
 }
 
 interface LocalLlmEngine {
+    suspend fun prewarm(
+        modelPath: String,
+        accelerationMode: HardwareAccelerationMode,
+        threads: Int,
+    ): String
+
     suspend fun translateBatch(
         modelPath: String,
+        accelerationMode: HardwareAccelerationMode,
         threads: Int,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
-    ): String
+        onPartialText: (String) -> Unit = {},
+    ): LlmTranslationOutput
+
+    fun activeBackendLabel(): String
 
     fun release()
 }

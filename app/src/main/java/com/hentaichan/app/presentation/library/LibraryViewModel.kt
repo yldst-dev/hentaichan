@@ -1,13 +1,16 @@
 package com.hentaichan.app.presentation.library
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hentaichan.app.data.importer.ExternalLibraryImporter
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
 import com.hentaichan.app.data.repository.PendingUndoBanner
 import com.hentaichan.app.data.worker.OfflineStorageManager
+import com.hentaichan.app.domain.importer.ExternalImportProgress
 import com.hentaichan.app.domain.model.BlacklistEntry
 import com.hentaichan.app.domain.model.BlacklistType
 import com.hentaichan.app.domain.model.BookmarkFolder
@@ -47,6 +50,7 @@ data class LibraryUiState(
     val localizedTags: Map<String, String> = emptyMap(),
     val selectedIds: Set<Long> = emptySet(),
     val undoBanner: PendingUndoBanner? = null,
+    val importProgress: ExternalImportProgress? = null,
 ) {
     val isSelectionMode: Boolean
         get() = selectedIds.isNotEmpty()
@@ -119,6 +123,10 @@ sealed interface LibraryIntent {
     data object PauseSelectedDownloads : LibraryIntent
     data object ResumeSelectedDownloads : LibraryIntent
     data object UndoPendingDeletion : LibraryIntent
+
+    data class ImportExternalBookmarks(val uri: Uri) : LibraryIntent
+    data class ImportExternalFolder(val treeUri: Uri) : LibraryIntent
+    data class ImportExternalArchives(val uris: List<Uri>) : LibraryIntent
 }
 
 sealed interface LibraryEffect {
@@ -134,6 +142,7 @@ class LibraryViewModel @Inject constructor(
     private val offlineStorageManager: OfflineStorageManager,
     private val pendingDeletionCoordinator: PendingDeletionCoordinator,
     private val searchSessionStore: SearchSessionStore,
+    private val externalLibraryImporter: ExternalLibraryImporter,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -288,6 +297,71 @@ class LibraryViewModel @Inject constructor(
                     viewModelScope.launch { _effects.emit(LibraryEffect.ShowMessage("삭제를 되돌렸습니다.")) }
                 }
             }
+            is LibraryIntent.ImportExternalBookmarks -> importExternalBookmarks(intent.uri)
+            is LibraryIntent.ImportExternalFolder -> importExternalFolder(intent.treeUri)
+            is LibraryIntent.ImportExternalArchives -> importExternalArchives(intent.uris)
+        }
+    }
+
+    private fun importExternalBookmarks(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(importProgress = ExternalImportProgress("외부 북마크 분석 중...", 0, 0)) }
+            externalLibraryImporter.importBookmarksFromUri(uri)
+                .onSuccess { summary ->
+                    val skipNote = if (summary.skippedCount > 0) " (건너뜀 ${summary.skippedCount}건)" else ""
+                    _effects.emit(
+                        LibraryEffect.ShowMessage(
+                            "${summary.sourceFormat}에서 북마크 ${summary.importedCount}건을 가져왔습니다.$skipNote",
+                        ),
+                    )
+                }
+                .onFailure { e ->
+                    _effects.emit(LibraryEffect.ShowMessage(e.localizedMessage ?: "북마크 가져오기에 실패했습니다."))
+                }
+            _uiState.update { it.copy(importProgress = null) }
+        }
+    }
+
+    private fun importExternalFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(importProgress = ExternalImportProgress("폴더 스캔 중...", 0, 0)) }
+            externalLibraryImporter.importMangaFromTreeUri(
+                treeUri = treeUri,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(importProgress = progress) }
+                },
+            ).onSuccess { summary ->
+                _effects.emit(
+                    LibraryEffect.ShowMessage(
+                        "오프라인 만화 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
+                    ),
+                )
+            }.onFailure { e ->
+                _effects.emit(LibraryEffect.ShowMessage(e.localizedMessage ?: "폴더 가져오기에 실패했습니다."))
+            }
+            _uiState.update { it.copy(importProgress = null) }
+        }
+    }
+
+    private fun importExternalArchives(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(importProgress = ExternalImportProgress("압축 파일 준비 중...", 0, uris.size)) }
+            externalLibraryImporter.importMangaArchives(
+                uris = uris,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(importProgress = progress) }
+                },
+            ).onSuccess { summary ->
+                _effects.emit(
+                    LibraryEffect.ShowMessage(
+                        "압축 파일 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
+                    ),
+                )
+            }.onFailure { e ->
+                _effects.emit(LibraryEffect.ShowMessage(e.localizedMessage ?: "압축 파일 가져오기에 실패했습니다."))
+            }
+            _uiState.update { it.copy(importProgress = null) }
         }
     }
 

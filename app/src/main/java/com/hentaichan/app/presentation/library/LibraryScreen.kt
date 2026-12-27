@@ -2,6 +2,8 @@ package com.hentaichan.app.presentation.library
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -43,12 +45,16 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -112,21 +118,49 @@ private enum class FolderPickerPurpose {
     BOOKMARK_HISTORY,
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     onOpenDetail: (Long) -> Unit,
     onOpenReader: (galleryId: Long, startPage: Int) -> Unit,
     onNavigateToExplore: () -> Unit,
     modifier: Modifier = Modifier,
+    isPrivacyModeActive: Boolean = false,
+    onTogglePrivacyMode: () -> Unit = {},
+    onTriggerPrivacyShield: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val haptics = LocalAppHaptics.current
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showImportSheet by remember { mutableStateOf(false) }
     var folderPickerPurpose by remember { mutableStateOf<FolderPickerPurpose?>(null) }
     val columns = if (LocalFoldPosture.current.supportsTwoPane) 2 else 1
+
+    val externalBookmarkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(LibraryIntent.ImportExternalBookmarks(uri))
+        }
+    }
+
+    val externalFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.onIntent(LibraryIntent.ImportExternalFolder(treeUri))
+        }
+    }
+
+    val externalArchiveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onIntent(LibraryIntent.ImportExternalArchives(uris))
+        }
+    }
 
     BackHandler(enabled = uiState.isSelectionMode) {
         viewModel.onIntent(LibraryIntent.ClearSelection)
@@ -165,11 +199,114 @@ fun LibraryScreen(
                     },
                 )
             } else {
-                Text(
-                    text = "라이브러리",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "라이브러리",
+                        style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 4.dp),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isPrivacyModeActive) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = onTogglePrivacyMode,
+                                onLongClick = onTriggerPrivacyShield,
+                            ),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPrivacyModeActive) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
+                                contentDescription = "프라이버시 모드 빠른 전환",
+                                tint = if (isPrivacyModeActive) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = ExpressiveShapeTokens.Pill,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .clip(ExpressiveShapeTokens.Pill)
+                            .clickable(enabled = uiState.importProgress == null) {
+                                haptics.click()
+                                showImportSheet = true
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileUpload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "가져오기",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+
+            uiState.importProgress?.let { progress ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val countLabel = if (progress.total > 0) {
+                            " (${progress.completed}/${progress.total})"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "가져오는 중$countLabel · ${progress.stage}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (progress.total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -302,6 +439,24 @@ fun LibraryScreen(
                         viewModel.onIntent(LibraryIntent.BookmarkSelectedHistoryToFolder(folderId))
                 }
                 folderPickerPurpose = null
+            },
+        )
+    }
+
+    if (showImportSheet) {
+        ExternalImportBottomSheet(
+            onDismiss = { showImportSheet = false },
+            onPickBookmarks = {
+                showImportSheet = false
+                externalBookmarkLauncher.launch(arrayOf("*/*"))
+            },
+            onPickMangaFolder = {
+                showImportSheet = false
+                externalFolderLauncher.launch(null)
+            },
+            onPickMangaArchives = {
+                showImportSheet = false
+                externalArchiveLauncher.launch(arrayOf("application/zip", "application/vnd.comicbook+zip", "*/*"))
             },
         )
     }
@@ -591,6 +746,116 @@ private fun SelectionActionPillButton(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExternalImportBottomSheet(
+    onDismiss: () -> Unit,
+    onPickBookmarks: () -> Unit,
+    onPickMangaFolder: () -> Unit,
+    onPickMangaArchives: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val haptics = LocalAppHaptics.current
+
+    fun dismissSmoothly(afterHide: () -> Unit = onDismiss) {
+        scope.launch { sheetState.hide() }.invokeOnCompletion { afterHide() }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("다른 앱에서 가져오기", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Mihon · Tachiyomi · Violet · EhViewer 백업 파일이나 다운로드 폴더·CBZ를 가져옵니다.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+
+            ListItem(
+                onClick = {
+                    haptics.click()
+                    dismissSmoothly(onPickBookmarks)
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmarks,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                supportingContent = {
+                    Text(".tachibk, .proto.gz, .db(SQLite), .json, HTML, URL 목록 지원")
+                },
+            ) {
+                Text("다른 앱 북마크 · 백업 가져오기", style = MaterialTheme.typography.titleSmall)
+            }
+
+            ListItem(
+                onClick = {
+                    haptics.click()
+                    dismissSmoothly(onPickMangaFolder)
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                    )
+                },
+                supportingContent = {
+                    Text("다른 앱의 만화 다운로드 폴더를 선택하면 하위 작품과 CBZ를 일괄 가져옵니다.")
+                },
+            ) {
+                Text("다운로드 폴더 가져오기", style = MaterialTheme.typography.titleSmall)
+            }
+
+            ListItem(
+                onClick = {
+                    haptics.click()
+                    dismissSmoothly(onPickMangaArchives)
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                },
+                supportingContent = {
+                    Text(".cbz 또는 .zip 만화 파일을 여러 개 선택해 오프라인 보관함에 추가합니다.")
+                },
+            ) {
+                Text("만화 압축 파일(.cbz · .zip) 가져오기", style = MaterialTheme.typography.titleSmall)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { dismissSmoothly() },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text("닫기")
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

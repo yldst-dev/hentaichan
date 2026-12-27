@@ -10,11 +10,13 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.dnsoverhttps.DnsOverHttps
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -69,8 +71,10 @@ object BypassNetworkModule {
     @Singleton
     fun provideRoutingDns(configProvider: BypassConfigProvider): Dns {
         val bootstrapClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
         val dohClients = ConcurrentHashMap<DohProvider, Dns>()
 
@@ -86,17 +90,19 @@ object BypassNetworkModule {
             }
         }
 
-        return object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val provider = configProvider.current().dohProvider
-                return if (provider == DohProvider.SYSTEM) {
+        return CachingDns(
+            keyProvider = { configProvider.current().dohProvider.name },
+            delegateLookup = { providerName, hostname ->
+                val provider = DohProvider.entries.firstOrNull { it.name == providerName }
+                    ?: DohProvider.SYSTEM
+                if (provider == DohProvider.SYSTEM) {
                     Dns.SYSTEM.lookup(hostname)
                 } else {
                     runCatching { getOrCreateDoh(provider).lookup(hostname) }
                         .getOrElse { Dns.SYSTEM.lookup(hostname) }
                 }
-            }
-        }
+            },
+        )
     }
 
     @Provides
@@ -130,6 +136,9 @@ object BypassNetworkModule {
     ): OkHttpClient {
         val sslSocketFactory = createFragmentingSslSocketFactory(trustManager, configProvider)
         return OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
             .dns(dns)
             .proxySelector(proxySelector)
             .cookieJar(cookieJar)
@@ -142,8 +151,8 @@ object BypassNetworkModule {
             }
             .addInterceptor(RateLimitDebounceInterceptor())
             .addInterceptor(ExponentialBackoffInterceptor())
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
@@ -159,13 +168,16 @@ object BypassNetworkModule {
         signedUrlCache: SignedUrlCache,
     ): OkHttpClient {
         val sslSocketFactory = createFragmentingSslSocketFactory(trustManager, configProvider)
-        val maxConcurrent = configProvider.current().maxConcurrentImageDownloads.coerceIn(1, 12)
+        val maxConcurrent = configProvider.current().maxConcurrentImageDownloads.coerceIn(2, 16)
         val dispatcher = Dispatcher().apply {
-            maxRequests = maxConcurrent * 2
+            maxRequests = maxOf(maxConcurrent * 4, 48)
             maxRequestsPerHost = maxConcurrent
         }
         return OkHttpClient.Builder()
             .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
             .dns(dns)
             .proxySelector(proxySelector)
             .sslSocketFactory(sslSocketFactory, trustManager)
@@ -177,8 +189,8 @@ object BypassNetworkModule {
             }
             .addInterceptor(SignedUrlRefreshInterceptor(signedUrlCache))
             .addInterceptor(ExponentialBackoffInterceptor())
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 

@@ -36,7 +36,7 @@ data class NetworkBypassConfig(
 
     companion object {
         const val DEFAULT_FRAGMENT_SIZE_BYTES = 40
-        const val DEFAULT_FRAGMENT_DELAY_MILLIS = 15L
-        const val DEFAULT_MAX_CONCURRENT_IMAGES = 4
+        const val DEFAULT_FRAGMENT_DELAY_MILLIS = 0L
+        const val DEFAULT_MAX_CONCURRENT_IMAGES = 10
     }
 }

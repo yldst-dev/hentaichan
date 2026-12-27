@@ -23,5 +23,5 @@ abstract class TranslationModule {
 
     @Binds
     @Singleton
-    abstract fun bindLocalLlmEngine(impl: LlamaCppTranslationEngine): LocalLlmEngine
+    abstract fun bindLocalLlmEngine(impl: HybridLocalLlmEngine): LocalLlmEngine
 }

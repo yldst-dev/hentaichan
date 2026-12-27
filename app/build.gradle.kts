@@ -65,8 +65,8 @@ android {
         applicationId = "com.hentaichan.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val updateFeedUrl = resolveUpdateFeedUrl(project)
             .replace("\\", "\\\\")
@@ -115,6 +115,9 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }
@@ -167,6 +170,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.window)
     implementation(libs.onnxruntime.android)
+    implementation(libs.litertlm.android)
     implementation(libs.llama.android)
 
     testImplementation(libs.junit)

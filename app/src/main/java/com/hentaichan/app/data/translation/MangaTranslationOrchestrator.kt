@@ -17,6 +17,8 @@ import com.hentaichan.app.domain.model.GalleryPage
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.translation.BubbleDetectorEngine
 import com.hentaichan.app.domain.translation.CharSpotMath
+import com.hentaichan.app.domain.translation.DetectedBubble
+import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalLlmEngine
 import com.hentaichan.app.domain.translation.MangaOcrEngine
 import com.hentaichan.app.domain.translation.MangaTranslationPromptCodec
@@ -60,12 +62,24 @@ class MangaTranslationOrchestrator @Inject constructor(
         pageTranslationDao.clearAll()
     }
 
+    suspend fun prewarmIfReady(): String? = withContext(Dispatchers.IO) {
+        val settings = settingsRepository.localTranslationSettings.first()
+        if (!modelManager.isProfileReady(settings)) return@withContext null
+        runCatching {
+            llmEngine.prewarm(
+                modelPath = modelManager.llmModelFile(settings).absolutePath,
+                accelerationMode = settings.accelerationMode,
+                threads = settings.threadCount,
+            )
+        }.getOrNull()
+    }
+
     suspend fun getCachedTranslation(
         galleryId: Long,
         pageIndex: Int,
     ): PageTranslationResult? = withContext(Dispatchers.IO) {
         val settings = settingsRepository.localTranslationSettings.first()
-        val signature = settings.modelSignature()
+        val signature = settings.modelSignature(modelManager.deviceAcceleratorInfo.socFamily)
         val cached = pageTranslationDao.get(galleryId, pageIndex, signature) ?: return@withContext null
         val blocks = runCatching {
             json.decodeFromString<List<TranslatedBubbleBlock>>(cached.blocksJson)
@@ -77,6 +91,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             blocks = blocks,
             elapsedMs = 0L,
             fromCache = true,
+            activeBackendLabel = "캐시",
         )
     }
 
@@ -89,9 +104,10 @@ class MangaTranslationOrchestrator @Inject constructor(
         previousPageLines: List<String>,
         forceRefresh: Boolean = false,
         onStageChanged: (String) -> Unit = {},
+        onPartialBlocks: (List<TranslatedBubbleBlock>) -> Unit = {},
     ): PageTranslationResult = withContext(Dispatchers.Default) {
         val settings = settingsRepository.localTranslationSettings.first()
-        val signature = settings.modelSignature()
+        val signature = settings.modelSignature(modelManager.deviceAcceleratorInfo.socFamily)
 
         if (!forceRefresh) {
             getCachedTranslation(galleryId, page.index)?.let { return@withContext it }
@@ -101,7 +117,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             }
         }
 
-        if (!modelManager.isProfileReady(settings.selectedProfile)) {
+        if (!modelManager.isProfileReady(settings)) {
             error("로컬 번역 모델이 아직 설치되지 않았습니다.")
         }
 
@@ -132,6 +148,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                     bitmap = pageBitmap,
                     confidenceThreshold = settings.confidenceThreshold,
                     direction = direction,
+                    useHardwareAccelerator = settings.accelerationMode != HardwareAccelerationMode.CPU,
                 )
                 coroutineContext.ensureActive()
 
@@ -152,7 +169,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                 val ocrModelPath = modelManager.ocrModelFile().absolutePath
                 val ocrVocabPath = modelManager.ocrVocabFile().absolutePath
                 val recognized = ArrayList<Pair<Int, String>>(bubbles.size)
-                val bubbleById = LinkedHashMap<Int, com.hentaichan.app.domain.translation.DetectedBubble>(bubbles.size)
+                val bubbleById = LinkedHashMap<Int, DetectedBubble>(bubbles.size)
                 val paletteById = HashMap<Int, BubbleColorPalette>(bubbles.size)
 
                 for (bubble in bubbles) {
@@ -191,49 +208,65 @@ class MangaTranslationOrchestrator @Inject constructor(
                     return@withLock emptyResult
                 }
 
-                onStageChanged("한국어 번역 중 (${recognized.size}개)")
+                val expectedIds = recognized.map { it.first }
+                fun buildBlocks(translatedMap: Map<Int, String>): List<TranslatedBubbleBlock> {
+                    return recognized.mapNotNull { (id, originalText) ->
+                        val bubble = bubbleById[id] ?: return@mapNotNull null
+                        val translated = translatedMap[id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val palette = paletteById[id] ?: BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
+                        TranslatedBubbleBlock(
+                            id = id,
+                            left = (bubble.left / pageW).coerceIn(0f, 1f),
+                            top = (bubble.top / pageH).coerceIn(0f, 1f),
+                            right = (bubble.right / pageW).coerceIn(0f, 1f),
+                            bottom = (bubble.bottom / pageH).coerceIn(0f, 1f),
+                            balloonLeft = bubble.balloonLeft?.let { (it / pageW).coerceIn(0f, 1f) },
+                            balloonTop = bubble.balloonTop?.let { (it / pageH).coerceIn(0f, 1f) },
+                            balloonRight = bubble.balloonRight?.let { (it / pageW).coerceIn(0f, 1f) },
+                            balloonBottom = bubble.balloonBottom?.let { (it / pageH).coerceIn(0f, 1f) },
+                            isFreeText = bubble.isFreeText,
+                            originalText = originalText,
+                            translatedText = translated,
+                            backgroundColorArgb = palette.backgroundColorArgb,
+                            textColorArgb = palette.textColorArgb,
+                        )
+                    }
+                }
+
+                onStageChanged("가속 번역 중 (0/${recognized.size})")
                 val prompt = MangaTranslationPromptCodec.buildUserPrompt(
                     bubbles = recognized,
                     tagHintsKorean = tagHintsKorean,
                     previousPageContext = previousPageLines,
                     disableThinking = true,
                 )
-                val maxTokens = (recognized.sumOf { it.second.length } * 3 + 128).coerceIn(256, 1024)
-                val rawResponse = llmEngine.translateBatch(
-                    modelPath = modelManager.llmModelFile(settings.selectedProfile).absolutePath,
+                val maxTokens = (recognized.sumOf { it.second.length } * 2 + 96).coerceIn(160, 768)
+                var lastPartialCount = 0
+
+                val llmOutput = llmEngine.translateBatch(
+                    modelPath = modelManager.llmModelFile(settings).absolutePath,
+                    accelerationMode = settings.accelerationMode,
                     threads = settings.threadCount,
                     systemPrompt = MangaTranslationPromptCodec.systemPrompt,
                     userPrompt = prompt,
                     maxTokens = maxTokens,
+                    onPartialText = { partialRaw ->
+                        val partialMap = MangaTranslationPromptCodec.parsePartialResponse(partialRaw, expectedIds)
+                        if (partialMap.size > lastPartialCount) {
+                            lastPartialCount = partialMap.size
+                            val partialBlocks = buildBlocks(partialMap)
+                            onPartialBlocks(partialBlocks)
+                            onStageChanged("가속 번역 중 (${partialBlocks.size}/${recognized.size})")
+                        }
+                    },
                 )
                 coroutineContext.ensureActive()
 
                 val translatedMap = MangaTranslationPromptCodec.parseBatchResponse(
-                    rawOutput = rawResponse,
-                    expectedIds = recognized.map { it.first },
+                    rawOutput = llmOutput.text,
+                    expectedIds = expectedIds,
                 )
-
-                val blocks = recognized.mapNotNull { (id, originalText) ->
-                    val bubble = bubbleById[id] ?: return@mapNotNull null
-                    val translated = translatedMap[id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val palette = paletteById[id] ?: BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
-                    TranslatedBubbleBlock(
-                        id = id,
-                        left = (bubble.left / pageW).coerceIn(0f, 1f),
-                        top = (bubble.top / pageH).coerceIn(0f, 1f),
-                        right = (bubble.right / pageW).coerceIn(0f, 1f),
-                        bottom = (bubble.bottom / pageH).coerceIn(0f, 1f),
-                        balloonLeft = bubble.balloonLeft?.let { (it / pageW).coerceIn(0f, 1f) },
-                        balloonTop = bubble.balloonTop?.let { (it / pageH).coerceIn(0f, 1f) },
-                        balloonRight = bubble.balloonRight?.let { (it / pageW).coerceIn(0f, 1f) },
-                        balloonBottom = bubble.balloonBottom?.let { (it / pageH).coerceIn(0f, 1f) },
-                        isFreeText = bubble.isFreeText,
-                        originalText = originalText,
-                        translatedText = translated,
-                        backgroundColorArgb = palette.backgroundColorArgb,
-                        textColorArgb = palette.textColorArgb,
-                    )
-                }
+                val blocks = buildBlocks(translatedMap)
 
                 val result = PageTranslationResult(
                     galleryId = galleryId,
@@ -242,6 +275,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                     blocks = blocks,
                     elapsedMs = System.currentTimeMillis() - startMs,
                     fromCache = false,
+                    activeBackendLabel = llmOutput.activeBackendLabel,
                 )
                 saveToCache(result)
                 result

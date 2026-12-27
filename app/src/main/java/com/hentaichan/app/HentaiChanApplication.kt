@@ -10,6 +10,7 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.size.Precision
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.remote.network.BypassConfigProvider
 import com.hentaichan.app.data.remote.network.ImageOkHttpClient
@@ -23,6 +24,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import javax.inject.Inject
@@ -33,6 +36,9 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
     @Inject
     @ImageOkHttpClient
     lateinit var imageOkHttpClient: OkHttpClient
+
+    @Inject
+    lateinit var dns: Dns
 
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
@@ -73,12 +79,18 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
             libraryRepository.ensureDefaultFolder()
             galleryRepository.ensureTagDictionarySeeded()
             offlineStorageManager.offlineRootDir()
+            runCatching {
+                val config = galleryRepository.getServerConfig()
+                config.thumbServerUrl.toHttpUrlOrNull()?.host?.let { host ->
+                    dns.lookup(host)
+                }
+            }
         }
         appScope.launch {
             bypassConfigProvider.config.collect { config ->
-                val maxConcurrent = config.maxConcurrentImageDownloads.coerceIn(1, 12)
+                val maxConcurrent = config.maxConcurrentImageDownloads.coerceIn(2, 16)
                 imageOkHttpClient.dispatcher.maxRequestsPerHost = maxConcurrent
-                imageOkHttpClient.dispatcher.maxRequests = maxConcurrent * 2
+                imageOkHttpClient.dispatcher.maxRequests = maxOf(maxConcurrent * 4, 48)
             }
         }
     }
@@ -97,15 +109,16 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageOkHttpClient }))
             }
+            .precision(Precision.INEXACT)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.30)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_image_cache").toOkioPath())
-                    .maxSizeBytes(256L * 1024L * 1024L)
+                    .maxSizeBytes(512L * 1024L * 1024L)
                     .build()
             }
             .build()

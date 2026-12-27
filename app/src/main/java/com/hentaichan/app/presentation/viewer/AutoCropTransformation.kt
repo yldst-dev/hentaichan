@@ -14,6 +14,16 @@ class AutoCropTransformation(
 
     override val cacheKey: String = "auto_crop_${colorTolerance}_$maxCropRatio"
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AutoCropTransformation) return false
+        return colorTolerance == other.colorTolerance && maxCropRatio == other.maxCropRatio
+    }
+
+    override fun hashCode(): Int {
+        return 31 * colorTolerance + maxCropRatio.hashCode()
+    }
+
     override suspend fun transform(input: Bitmap, size: Size): Bitmap {
         val width = input.width
         val height = input.height

@@ -3,7 +3,6 @@ package com.hentaichan.app.presentation.explore
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,6 +82,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +93,9 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.hentaichan.app.domain.model.Gallery
 import com.hentaichan.app.domain.model.GalleryCategory
 import com.hentaichan.app.domain.model.LanguageTagPreset
@@ -122,6 +125,9 @@ fun ExploreScreen(
     onReturnToGallery: (Long) -> Unit = onGalleryClick,
     modifier: Modifier = Modifier,
     isSplitPaneActive: Boolean = false,
+    isPrivacyModeActive: Boolean = false,
+    onTogglePrivacyMode: () -> Unit = {},
+    onTriggerPrivacyShield: () -> Unit = {},
     viewModel: ExploreViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -154,12 +160,14 @@ fun ExploreScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
-            .animateContentSize(),
+            .background(MaterialTheme.colorScheme.surface),
     ) {
         ExploreSearchHeader(
             uiState = uiState,
             searchFocused = searchFocused,
+            isPrivacyModeActive = isPrivacyModeActive,
+            onTogglePrivacyMode = onTogglePrivacyMode,
+            onTriggerPrivacyShield = onTriggerPrivacyShield,
             onFocusChange = { searchFocused = it },
             onSubmit = {
                 focusManager.clearFocus()
@@ -330,6 +338,9 @@ fun ExploreScreen(
 private fun ExploreSearchHeader(
     uiState: ExploreUiState,
     searchFocused: Boolean,
+    isPrivacyModeActive: Boolean,
+    onTogglePrivacyMode: () -> Unit,
+    onTriggerPrivacyShield: () -> Unit,
     onFocusChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
     onIntent: (ExploreIntent) -> Unit,
@@ -356,6 +367,9 @@ private fun ExploreSearchHeader(
             placeholder = "태그 또는 작품 검색",
             hasActiveFilters = uiState.queryState.hasActiveAdvancedFilters ||
                 uiState.enabledMasterFilters.isNotEmpty(),
+            isPrivacyModeActive = isPrivacyModeActive,
+            onTogglePrivacyMode = onTogglePrivacyMode,
+            onTriggerPrivacyShield = onTriggerPrivacyShield,
             onQueryChange = { onIntent(ExploreIntent.SearchInputChanged(it)) },
             onSearchSubmit = onSubmit,
             onClear = { onIntent(ExploreIntent.SearchInputChanged("")) },
@@ -363,6 +377,35 @@ private fun ExploreSearchHeader(
             onFocusChange = onFocusChange,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+
+        AnimatedVisibility(
+            visible = isPrivacyModeActive,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Surface(
+                shape = ExpressiveShapeTokens.Pill,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .clip(ExpressiveShapeTokens.Pill)
+                    .clickable(onClick = onTogglePrivacyMode),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "시크릿 모드 활성화됨 · 기록 저장 안 함 (길게 눌러 화면 가리기)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
 
         LanguageTagFilterRow(
             activePresets = uiState.queryState.activeLanguagePresets,
@@ -840,8 +883,16 @@ private fun GalleryGridCard(
     thumbUrl: String,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     val languageTag = remember(gallery.tags) {
         gallery.tags.firstOrNull { it.namespace == "language" && it.name != "translated" }?.name
+    }
+    val thumbRequest = remember(context, thumbUrl) {
+        ImageRequest.Builder(context)
+            .data(thumbUrl)
+            .precision(Precision.INEXACT)
+            .crossfade(120)
+            .build()
     }
     val cardShape = RoundedCornerShape(24.dp)
 
@@ -863,7 +914,7 @@ private fun GalleryGridCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 AsyncImage(
-                    model = thumbUrl,
+                    model = thumbRequest,
                     contentDescription = gallery.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

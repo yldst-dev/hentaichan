@@ -2,6 +2,13 @@ package com.hentaichan.app.domain.translation
 
 import kotlinx.serialization.Serializable
 
+enum class HardwareAccelerationMode(val shortLabel: String) {
+    AUTO("자동"),
+    NPU("NPU"),
+    GPU("GPU"),
+    CPU("CPU"),
+}
+
 enum class LocalModelProfile(
     val displayName: String,
     val description: String,
@@ -9,30 +16,43 @@ enum class LocalModelProfile(
     val downloadUrl: String,
     val expectedBytes: Long,
     val sha256: String,
+    val isLiteRtModel: Boolean,
 ) {
-    QWEN3_1_7B(
-        displayName = "Qwen3 1.7B",
-        description = "빠른 속도 · 1.0GB (RAM 8GB 이상 권장)",
-        fileName = "qwen3-1.7b-q4_k_m.gguf",
-        downloadUrl = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
-        expectedBytes = 1_107_409_472L,
-        sha256 = "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+    QWEN3_0_6B_FAST(
+        displayName = "초고속 0.6B",
+        description = "LiteRT GPU·YNNPACK · 328MB · 최고 속도 (~1초/페이지)",
+        fileName = "qwen3-0.6b-int4.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+        expectedBytes = 343_490_560L,
+        sha256 = "bf1aba9ce8d963124407353c6aa4cbf72eba78db21ae133de983eac672ce83e0",
+        isLiteRtModel = true,
     ),
-    QWEN3_4B(
-        displayName = "Qwen3 4B",
-        description = "높은 정확도 · 2.3GB (RAM 12GB 이상 권장)",
-        fileName = "qwen3-4b-q4_k_m.gguf",
-        downloadUrl = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-        expectedBytes = 2_497_280_256L,
-        sha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+    QWEN3_1_7B_BALANCED(
+        displayName = "균형 1.7B",
+        description = "LiteRT GPU·YNNPACK · 932MB · 속도·정확도 균형 (~2초/페이지)",
+        fileName = "qwen3-1.7b-int4.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+        expectedBytes = 977_184_032L,
+        sha256 = "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8",
+        isLiteRtModel = true,
     ),
-    CUSTOM_GGUF(
+    NPU_NATIVE(
+        displayName = "NPU 전용",
+        description = "기기 SoC 맞춤 AOT NPU 모델 자동 선택 (미지원 SoC는 LiteRT GPU 고속 모델 적용)",
+        fileName = "qwen3-0.6b-int4.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+        expectedBytes = 343_490_560L,
+        sha256 = "bf1aba9ce8d963124407353c6aa4cbf72eba78db21ae133de983eac672ce83e0",
+        isLiteRtModel = true,
+    ),
+    CUSTOM_LOCAL(
         displayName = "직접 지정",
-        description = "기기에서 GGUF 모델 파일을 직접 불러옵니다.",
-        fileName = "custom-translator.gguf",
+        description = "기기에서 .litertlm(NPU·GPU) 또는 .gguf(CPU) 모델 파일을 직접 불러옵니다.",
+        fileName = "custom-translator.litertlm",
         downloadUrl = "",
         expectedBytes = 0L,
         sha256 = "",
+        isLiteRtModel = true,
     ),
 }
 
@@ -79,8 +99,14 @@ object LocalTranslationCatalog {
         OCR_VOCAB,
     )
 
-    fun llmArtifactFor(profile: LocalModelProfile): TranslationModelArtifact? {
-        if (profile == LocalModelProfile.CUSTOM_GGUF) return null
+    fun llmArtifactFor(
+        profile: LocalModelProfile,
+        socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64,
+    ): TranslationModelArtifact? {
+        if (profile == LocalModelProfile.CUSTOM_LOCAL) return null
+        if (profile == LocalModelProfile.NPU_NATIVE) {
+            DeviceAcceleratorDetector.npuArtifactFor(socFamily)?.let { return it }
+        }
         return TranslationModelArtifact(
             id = "llm_${profile.name.lowercase()}",
             label = "번역 모델 (${profile.displayName})",
@@ -91,27 +117,37 @@ object LocalTranslationCatalog {
         )
     }
 
-    fun requiredArtifactsFor(profile: LocalModelProfile): List<TranslationModelArtifact> {
-        val llm = llmArtifactFor(profile)
+    fun requiredArtifactsFor(
+        profile: LocalModelProfile,
+        socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64,
+    ): List<TranslationModelArtifact> {
+        val llm = llmArtifactFor(profile, socFamily)
         return if (llm != null) coreVisionArtifacts() + llm else coreVisionArtifacts()
     }
 
-    fun totalDownloadBytes(profile: LocalModelProfile): Long {
-        return requiredArtifactsFor(profile).sumOf { it.expectedBytes }
+    fun totalDownloadBytes(
+        profile: LocalModelProfile,
+        socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64,
+    ): Long {
+        return requiredArtifactsFor(profile, socFamily).sumOf { it.expectedBytes }
     }
 }
 
 data class LocalTranslationSettings(
-    val selectedProfile: LocalModelProfile = LocalModelProfile.QWEN3_1_7B,
+    val selectedProfile: LocalModelProfile = LocalModelProfile.QWEN3_0_6B_FAST,
+    val accelerationMode: HardwareAccelerationMode = HardwareAccelerationMode.AUTO,
     val customModelDisplayName: String = "",
+    val customModelFileName: String = "",
     val autoPrefetchNextPages: Boolean = true,
     val confidenceThreshold: Float = 0.28f,
     val threadCount: Int = 4,
 ) {
-    fun modelSignature(): String {
+    fun modelSignature(socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64): String {
         return when (selectedProfile) {
-            LocalModelProfile.CUSTOM_GGUF ->
+            LocalModelProfile.CUSTOM_LOCAL ->
                 "custom:${customModelDisplayName.ifBlank { "local" }}"
+            LocalModelProfile.NPU_NATIVE ->
+                "npu:${DeviceAcceleratorDetector.npuArtifactFor(socFamily)?.id ?: "qwen3_0_6b"}"
             else -> selectedProfile.name.lowercase()
         }
     }
@@ -140,6 +176,7 @@ sealed interface ModelInstallStatus {
         val installedBytes: Long,
         val profile: LocalModelProfile,
         val customModelName: String = "",
+        val activeBackendHint: String = "",
     ) : ModelInstallStatus
 
     data class Error(
@@ -198,6 +235,11 @@ data class TranslatedBubbleBlock(
     val renderBottom: Float get() = balloonBottom ?: bottom
 }
 
+data class LlmTranslationOutput(
+    val text: String,
+    val activeBackendLabel: String,
+)
+
 data class PageTranslationResult(
     val galleryId: Long,
     val pageIndex: Int,
@@ -205,12 +247,16 @@ data class PageTranslationResult(
     val blocks: List<TranslatedBubbleBlock>,
     val elapsedMs: Long,
     val fromCache: Boolean,
+    val activeBackendLabel: String = "",
 )
 
 sealed interface PageTranslationStatus {
     data object Idle : PageTranslationStatus
     data object Queued : PageTranslationStatus
-    data class Running(val stageLabel: String) : PageTranslationStatus
+    data class Running(
+        val stageLabel: String,
+        val partialBlocks: List<TranslatedBubbleBlock> = emptyList(),
+    ) : PageTranslationStatus
     data class Completed(val result: PageTranslationResult) : PageTranslationStatus
     data class Failed(val message: String) : PageTranslationStatus
 }

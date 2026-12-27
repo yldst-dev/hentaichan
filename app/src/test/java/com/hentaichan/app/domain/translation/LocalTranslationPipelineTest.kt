@@ -47,17 +47,21 @@ class LocalTranslationPipelineTest {
     }
 
     @Test
-    fun promptCodecBuildsHintsAndParsesThinkStrippedJsonAndFallbackLines() {
+    fun promptCodecBuildsCompactPromptAndParsesIncrementalStreams() {
         val prompt = MangaTranslationPromptCodec.buildUserPrompt(
             bubbles = listOf(1 to "おはよう、先輩！", 2 to "今日も遅刻だよ"),
             tagHintsKorean = listOf("학원", "순애"),
             previousPageContext = listOf("어제 늦게 잤어"),
             disableThinking = true,
         )
-        assertTrue(prompt.contains("학원, 순애"))
-        assertTrue(prompt.contains("어제 늦게 잤어"))
-        assertTrue(prompt.contains("[1] おはよう、先輩！"))
+        assertTrue(prompt.contains("힌트: 학원, 순애"))
+        assertTrue(prompt.contains("이전: 어제 늦게 잤어"))
+        assertTrue(prompt.contains("1: おはよう、先輩！"))
         assertTrue(prompt.endsWith("/no_think"))
+
+        val partialStream = """{"1": "안녕, 선배!", "2": "오늘도 지"""
+        val partial = MangaTranslationPromptCodec.parsePartialResponse(partialStream, listOf(1, 2))
+        assertEquals(mapOf(1 to "안녕, 선배!"), partial)
 
         val rawWithThink = """
             <think>
@@ -108,9 +112,35 @@ class LocalTranslationPipelineTest {
     }
 
     @Test
-    fun catalogArtifactsHaveValidSha256AndGgufHeaderCheckWorks() {
-        for (profile in listOf(LocalModelProfile.QWEN3_1_7B, LocalModelProfile.QWEN3_4B)) {
-            val artifacts = LocalTranslationCatalog.requiredArtifactsFor(profile)
+    fun deviceAcceleratorDetectorMapsNpuSocsAndCatalogSha256AreValid() {
+        val tensorG5 = DeviceAcceleratorDetector.detect("Tensor G5", "lga", "Pixel 10 Pro")
+        assertEquals(NpuSocFamily.GOOGLE_TENSOR_G5, tensorG5.socFamily)
+        assertTrue(tensorG5.hasDedicatedAotNpuModel)
+        assertNotNull(DeviceAcceleratorDetector.npuArtifactFor(tensorG5.socFamily))
+
+        val dimensity9500 = DeviceAcceleratorDetector.detect("MT6993", "mt6993", "Phone")
+        assertEquals(NpuSocFamily.MEDIATEK_MT6993, dimensity9500.socFamily)
+        assertTrue(dimensity9500.hasDedicatedAotNpuModel)
+
+        val snapdragon = DeviceAcceleratorDetector.detect("SM8750", "qcom", "SM-S938N")
+        assertEquals(NpuSocFamily.QUALCOMM_SNAPDRAGON, snapdragon.socFamily)
+        assertFalse(snapdragon.hasDedicatedAotNpuModel)
+
+        for (family in NpuSocFamily.entries) {
+            val npuArtifact = DeviceAcceleratorDetector.npuArtifactFor(family)
+            if (npuArtifact != null) {
+                assertTrue(npuArtifact.downloadUrl.startsWith("https://"))
+                assertTrue(npuArtifact.expectedBytes > 0L)
+                assertEquals(64, npuArtifact.sha256.length)
+            }
+        }
+
+        for (profile in listOf(
+            LocalModelProfile.QWEN3_0_6B_FAST,
+            LocalModelProfile.QWEN3_1_7B_BALANCED,
+            LocalModelProfile.NPU_NATIVE,
+        )) {
+            val artifacts = LocalTranslationCatalog.requiredArtifactsFor(profile, NpuSocFamily.GOOGLE_TENSOR_G5)
             assertEquals(4, artifacts.size)
             for (artifact in artifacts) {
                 assertTrue(artifact.downloadUrl.startsWith("https://"))
@@ -120,6 +150,8 @@ class LocalTranslationPipelineTest {
         }
 
         assertTrue(LocalModelManager.isGgufHeader(byteArrayOf(0x47, 0x47, 0x55, 0x46, 0x03)))
+        assertTrue(LocalModelManager.isZipHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+        assertTrue(LocalModelManager.isLiteRtModelName("qwen3-0.6b.litertlm"))
         assertFalse(LocalModelManager.isGgufHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
     }
 }

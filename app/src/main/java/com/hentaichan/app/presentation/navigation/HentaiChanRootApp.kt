@@ -1,24 +1,33 @@
 package com.hentaichan.app.presentation.navigation
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.WideNavigationRail
@@ -40,9 +50,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -74,6 +89,9 @@ private const val ROUTE_VIEWER = "viewer/{galleryId}?startPage={startPage}"
 @Composable
 fun HentaiChanRootApp(
     windowWidthSizeClass: WindowWidthSizeClass,
+    isPrivacyModeActive: Boolean = false,
+    onTogglePrivacyMode: () -> Unit = {},
+    onTriggerPrivacyShield: () -> Unit = {},
     loadInitialTabName: suspend () -> String? = { null },
     onPersistTabName: suspend (String) -> Unit = {},
 ) {
@@ -105,13 +123,21 @@ fun HentaiChanRootApp(
         NavHost(
             navController = navController,
             startDestination = ROUTE_MAIN,
+            enterTransition = { fadeIn() },
+            exitTransition = { fadeOut() },
+            popEnterTransition = { fadeIn() },
+            popExitTransition = { fadeOut() },
             modifier = Modifier.fillMaxSize(),
         ) {
             composable(ROUTE_MAIN) {
+                EnsureSystemBarsVisible()
                 MainTabShell(
                     windowWidthSizeClass = windowWidthSizeClass,
                     selectedTab = activeTab,
                     selectedExploreGalleryId = selectedExploreGalleryId,
+                    isPrivacyModeActive = isPrivacyModeActive,
+                    onTogglePrivacyMode = onTogglePrivacyMode,
+                    onTriggerPrivacyShield = onTriggerPrivacyShield,
                     onSelectTab = ::selectAndPersistTab,
                     onSelectExploreGallery = { selectedExploreGalleryId = it },
                     onOpenDetail = { galleryId -> navController.navigate("detail/$galleryId") },
@@ -125,6 +151,7 @@ fun HentaiChanRootApp(
                 route = ROUTE_DETAIL,
                 arguments = listOf(navArgument("galleryId") { type = NavType.LongType }),
             ) {
+                EnsureSystemBarsVisible()
                 DetailScreen(
                     onBack = { navController.popBackStack() },
                     onOpenReader = { galleryId, startPage ->
@@ -158,12 +185,15 @@ fun HentaiChanRootApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun MainTabShell(
     windowWidthSizeClass: WindowWidthSizeClass,
     selectedTab: TopDestination,
     selectedExploreGalleryId: Long?,
+    isPrivacyModeActive: Boolean,
+    onTogglePrivacyMode: () -> Unit,
+    onTriggerPrivacyShield: () -> Unit,
     onSelectTab: (TopDestination) -> Unit,
     onSelectExploreGallery: (Long?) -> Unit,
     onOpenDetail: (Long) -> Unit,
@@ -175,8 +205,15 @@ private fun MainTabShell(
     val railState = rememberWideNavigationRailState(WideNavigationRailValue.Collapsed)
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(foldPosture.supportsTwoPane) {
+        if (!foldPosture.supportsTwoPane && selectedExploreGalleryId != null) {
+            onSelectExploreGallery(null)
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (!useWideRail) {
                 ShortNavigationBar(
@@ -206,6 +243,7 @@ private fun MainTabShell(
                 val expanded = railState.targetValue == WideNavigationRailValue.Expanded
                 WideNavigationRail(
                     state = railState,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     header = {
                         IconButton(
                             onClick = {
@@ -233,17 +271,72 @@ private fun MainTabShell(
                             label = { Text(dest.label) },
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isPrivacyModeActive) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = onTogglePrivacyMode,
+                                onLongClick = onTriggerPrivacyShield,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (expanded) 14.dp else 12.dp,
+                                vertical = 12.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPrivacyModeActive) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
+                                contentDescription = if (isPrivacyModeActive) "시크릿 모드 켜짐" else "시크릿 모드 전환",
+                                tint = if (isPrivacyModeActive) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            if (expanded) {
+                                Text(
+                                    text = if (isPrivacyModeActive) "시크릿 켜짐" else "프라이버시",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isPrivacyModeActive) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
                 when (selectedTab) {
                     TopDestination.EXPLORE -> {
-                        val showInlineDetailPane = foldPosture.supportsTwoPane && selectedExploreGalleryId != null
+                        val activeDetailId = if (foldPosture.supportsTwoPane) selectedExploreGalleryId else null
+                        val showInlineDetailPane = activeDetailId != null
                         Row(modifier = Modifier.fillMaxSize()) {
                             ExploreScreen(
                                 windowWidthSizeClass = windowWidthSizeClass,
                                 isSplitPaneActive = showInlineDetailPane,
+                                isPrivacyModeActive = isPrivacyModeActive,
+                                onTogglePrivacyMode = onTogglePrivacyMode,
+                                onTriggerPrivacyShield = onTriggerPrivacyShield,
                                 onGalleryClick = { galleryId ->
                                     if (foldPosture.supportsTwoPane) {
                                         onSelectExploreGallery(galleryId)
@@ -258,27 +351,30 @@ private fun MainTabShell(
                                         onOpenDetail(galleryId)
                                     }
                                 },
-                                modifier = Modifier.weight(if (showInlineDetailPane) 0.54f else 1f),
+                                modifier = Modifier
+                                    .weight(if (showInlineDetailPane) 0.54f else 1f)
+                                    .fillMaxHeight(),
                             )
 
-                            AnimatedVisibility(
-                                visible = showInlineDetailPane,
-                                enter = fadeIn() + expandHorizontally(),
-                                exit = fadeOut() + shrinkHorizontally(),
-                                modifier = Modifier
-                                    .weight(0.46f)
-                                    .fillMaxHeight(),
-                            ) {
-                                Row(modifier = Modifier.fillMaxSize()) {
+                            if (activeDetailId != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(0.46f)
+                                        .fillMaxHeight(),
+                                ) {
                                     val hingeGap = foldPosture.hingeWidthDp.coerceAtLeast(0f)
                                     if (hingeGap > 1f) {
                                         Spacer(Modifier.width(hingeGap.dp))
                                     } else {
                                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     }
-                                    selectedExploreGalleryId?.let { activeId ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                    ) {
                                         DetailScreen(
-                                            galleryIdOverride = activeId,
+                                            galleryIdOverride = activeDetailId,
                                             isEmbeddedPane = true,
                                             onBack = { onSelectExploreGallery(null) },
                                             onOpenReader = onOpenReader,
@@ -293,6 +389,9 @@ private fun MainTabShell(
 
                     TopDestination.LIBRARY -> {
                         LibraryScreen(
+                            isPrivacyModeActive = isPrivacyModeActive,
+                            onTogglePrivacyMode = onTogglePrivacyMode,
+                            onTriggerPrivacyShield = onTriggerPrivacyShield,
                             onOpenDetail = onOpenDetail,
                             onOpenReader = onOpenReader,
                             onNavigateToExplore = { onSelectTab(TopDestination.EXPLORE) },
@@ -306,4 +405,20 @@ private fun MainTabShell(
             }
         }
     }
+}
+
+@Composable
+private fun EnsureSystemBarsVisible() {
+    val context = LocalContext.current
+    LaunchedEffect(context) {
+        val activity = context.findHostActivity() ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }

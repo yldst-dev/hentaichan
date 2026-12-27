@@ -1,8 +1,10 @@
 package com.hentaichan.app.presentation.common
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
@@ -171,12 +175,15 @@ fun UndoDeletionBanner(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ExpressiveSearchBar(
     query: String,
     placeholder: String,
     hasActiveFilters: Boolean,
+    isPrivacyModeActive: Boolean = false,
+    onTogglePrivacyMode: (() -> Unit)? = null,
+    onTriggerPrivacyShield: (() -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onClear: () -> Unit,
@@ -296,6 +303,48 @@ fun ExpressiveSearchBar(
                         )
                     }
                 }
+            }
+        }
+
+        if (onTogglePrivacyMode != null) {
+            val privacyBg by animateColorAsState(
+                targetValue = if (isPrivacyModeActive) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                label = "privacyBtnBg",
+            )
+            val privacyFg by animateColorAsState(
+                targetValue = if (isPrivacyModeActive) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                label = "privacyBtnFg",
+            )
+            val privacyShape = if (isPrivacyModeActive) {
+                MaterialShapes.Clover4Leaf.toShape()
+            } else {
+                CircleShape
+            }
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(privacyShape)
+                    .background(privacyBg)
+                    .combinedClickable(
+                        onClick = onTogglePrivacyMode,
+                        onLongClick = onTriggerPrivacyShield,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isPrivacyModeActive) Icons.Rounded.VisibilityOff else Icons.Rounded.Shield,
+                    contentDescription = if (isPrivacyModeActive) "시크릿 모드 켜짐" else "프라이버시 모드 빠른 전환",
+                    tint = privacyFg,
+                    modifier = Modifier.size(21.dp),
+                )
             }
         }
 
