@@ -238,7 +238,7 @@ class ExternalLibraryImporter @Inject constructor(
                     val groupTable = tables.firstOrNull { it.equals("BookmarkGroup", ignoreCase = true) }
                     if (groupTable != null) {
                         runCatching {
-                            sqlite.rawQuery("SELECT Id, Name FROM \"$groupTable\"", null).use { c ->
+                            sqlite.rawQuery("SELECT Id, Name FROM ${quoteSqlIdent(groupTable)}", null).use { c ->
                                 while (c.moveToNext()) {
                                     val id = c.getLong(0)
                                     val name = c.getString(1)?.trim().orEmpty()
@@ -249,7 +249,7 @@ class ExternalLibraryImporter @Inject constructor(
                     }
                     val articleTable = tables.first { it.equals("BookmarkArticle", ignoreCase = true) }
                     runCatching {
-                        sqlite.rawQuery("SELECT Article, GroupId FROM \"$articleTable\"", null).use { c ->
+                        sqlite.rawQuery("SELECT Article, GroupId FROM ${quoteSqlIdent(articleTable)}", null).use { c ->
                             while (c.moveToNext()) {
                                 val rawArticle = c.getString(0)?.trim().orEmpty()
                                 val groupId = if (c.isNull(1)) -1L else c.getLong(1)
@@ -295,14 +295,14 @@ class ExternalLibraryImporter @Inject constructor(
                         it.equals("PAGES", ignoreCase = true) || it.equals("FILE_COUNT", ignoreCase = true)
                     }
                     val selectCols = buildList {
-                        add("\"$idCol\"")
-                        if (titleCol != null) add("\"$titleCol\"")
-                        if (thumbCol != null) add("\"$thumbCol\"")
-                        if (pagesCol != null) add("\"$pagesCol\"")
+                        add(quoteSqlIdent(idCol))
+                        if (titleCol != null) add(quoteSqlIdent(titleCol))
+                        if (thumbCol != null) add(quoteSqlIdent(thumbCol))
+                        if (pagesCol != null) add(quoteSqlIdent(pagesCol))
                     }.joinToString(", ")
 
                     runCatching {
-                        sqlite.rawQuery("SELECT $selectCols FROM \"$table\"", null).use { c ->
+                        sqlite.rawQuery("SELECT $selectCols FROM ${quoteSqlIdent(table)}", null).use { c ->
                             while (c.moveToNext()) {
                                 val rawId = c.getString(0)?.trim().orEmpty()
                                 val gid = ExternalBookmarkParser.extractGalleryId(rawId) ?: continue
@@ -605,7 +605,7 @@ class ExternalLibraryImporter @Inject constructor(
 
     private fun readTableColumns(db: SQLiteDatabase, table: String): List<String> {
         val cols = mutableListOf<String>()
-        db.rawQuery("PRAGMA table_info(\"$table\")", null).use { c ->
+        db.rawQuery("PRAGMA table_info(${quoteSqlIdent(table)})", null).use { c ->
             val nameIdx = c.getColumnIndex("name")
             if (nameIdx >= 0) {
                 while (c.moveToNext()) {
@@ -614,6 +614,10 @@ class ExternalLibraryImporter @Inject constructor(
             }
         }
         return cols
+    }
+
+    private fun quoteSqlIdent(identifier: String): String {
+        return "\"${identifier.replace("\"", "\"\"")}\""
     }
 
     private fun isSqliteHeader(bytes: ByteArray): Boolean {

@@ -22,6 +22,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -34,6 +35,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @HiltWorker
@@ -91,14 +93,14 @@ class GalleryDownloadWorker @AssistedInject constructor(
 
             val completedCount = AtomicInteger(0)
             val semaphore = Semaphore(CONCURRENT_PAGE_DOWNLOADS)
-            var pausedByStop = false
+            val pausedByStop = AtomicBoolean(false)
 
             coroutineScope {
                 detail.pages.map { page ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             if (isStopped) {
-                                pausedByStop = true
+                                pausedByStop.set(true)
                                 return@withPermit
                             }
                             val ext = page.image.extension.ifBlank { "webp" }
@@ -130,13 +132,15 @@ class GalleryDownloadWorker @AssistedInject constructor(
                 }.awaitAll()
             }
 
-            if (pausedByStop || isStopped) {
-                offlineGalleryDao.updateProgress(
-                    galleryId = galleryId,
-                    status = DownloadStatus.PAUSED.name,
-                    downloadedPages = completedCount.get(),
-                    updatedAt = System.currentTimeMillis(),
-                )
+            if (pausedByStop.get() || isStopped) {
+                withContext(NonCancellable) {
+                    offlineGalleryDao.updateProgress(
+                        galleryId = galleryId,
+                        status = DownloadStatus.PAUSED.name,
+                        downloadedPages = completedCount.get(),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
                 return@withContext Result.success()
             }
 
@@ -148,40 +152,49 @@ class GalleryDownloadWorker @AssistedInject constructor(
             )
             Result.success()
         } catch (cancelled: CancellationException) {
-            offlineGalleryDao.updateStatus(
-                galleryId = galleryId,
-                status = DownloadStatus.PAUSED.name,
-                updatedAt = System.currentTimeMillis(),
-            )
+            withContext(NonCancellable) {
+                offlineGalleryDao.updateStatus(
+                    galleryId = galleryId,
+                    status = DownloadStatus.PAUSED.name,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
             throw cancelled
         } catch (_: Exception) {
-            offlineGalleryDao.updateStatus(
-                galleryId = galleryId,
-                status = DownloadStatus.FAILED.name,
-                updatedAt = System.currentTimeMillis(),
-            )
+            withContext(NonCancellable) {
+                offlineGalleryDao.updateStatus(
+                    galleryId = galleryId,
+                    status = DownloadStatus.FAILED.name,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
             Result.retry()
         }
     }
 
     private fun downloadToFile(url: String, destination: File) {
         val tempFile = File(destination.parentFile, "${destination.name}.part")
-        val request = Request.Builder().url(url).build()
-        imageOkHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Download failed with HTTP ${response.code}")
-            }
-            val body = response.body ?: throw IllegalStateException("Empty image body")
-            body.byteStream().use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
+        try {
+            val request = Request.Builder().url(url).build()
+            imageOkHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Download failed with HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty image body")
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
             }
-        }
-        if (destination.exists()) destination.delete()
-        if (!tempFile.renameTo(destination)) {
-            tempFile.copyTo(destination, overwrite = true)
+            if (destination.exists()) destination.delete()
+            if (!tempFile.renameTo(destination)) {
+                tempFile.copyTo(destination, overwrite = true)
+                tempFile.delete()
+            }
+        } catch (t: Throwable) {
             tempFile.delete()
+            throw t
         }
     }
 

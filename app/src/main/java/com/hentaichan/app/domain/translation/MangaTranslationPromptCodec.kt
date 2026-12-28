@@ -17,6 +17,27 @@ object MangaTranslationPromptCodec {
     val systemPrompt: String =
         "Translate comic lines faithfully into concise natural colloquial Korean. Return ONLY JSON {\"1\":\"...\"}."
 
+    val visionBubbleSystemPrompt: String =
+        "You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. Read the text inside each numbered bubble and translate it faithfully into concise, natural colloquial Korean matching tone, register, exclamations, and SFX without censoring or softening. Return ONLY a JSON object mapping each bubble number string to its Korean translation, e.g. {\"1\":\"...\",\"2\":\"...\"}. Omit any bubble that contains no readable text."
+
+    fun buildVisionBubbleUserPrompt(
+        bubbleIds: List<Int>,
+        tagHintsKorean: List<String> = emptyList(),
+        previousPageContext: List<String> = emptyList(),
+    ): String {
+        val sb = StringBuilder()
+        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(6)
+        if (hints.isNotEmpty()) {
+            sb.append("힌트: ").append(hints.joinToString(", ")).append('\n')
+        }
+        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(2)
+        if (prev.isNotEmpty()) {
+            sb.append("이전 대사: ").append(prev.joinToString(" / ") { it.take(40) }).append('\n')
+        }
+        sb.append("번역할 말풍선 번호: ").append(bubbleIds.joinToString(", "))
+        return sb.toString()
+    }
+
     fun buildUserPrompt(
         bubbles: List<Pair<Int, String>>,
         tagHintsKorean: List<String> = emptyList(),

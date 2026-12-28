@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -29,6 +30,7 @@ class LiteRtLmTranslationEngine @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val mutex = Mutex()
+    private val pendingRelease = AtomicBoolean(false)
     private var activeEngine: Engine? = null
     private var loadedModelPath: String? = null
     private var loadedMode: HardwareAccelerationMode? = null
@@ -45,8 +47,17 @@ class LiteRtLmTranslationEngine @Inject constructor(
         threads: Int,
     ): String = withContext(Dispatchers.IO) {
         mutex.withLock {
-            ensureInitialized(modelPath, accelerationMode, threads)
-            resolvedBackendLabel
+            if (pendingRelease.getAndSet(false)) {
+                closeResourcesLocked()
+            }
+            try {
+                ensureInitialized(modelPath, accelerationMode, threads)
+                resolvedBackendLabel
+            } finally {
+                if (pendingRelease.getAndSet(false)) {
+                    closeResourcesLocked()
+                }
+            }
         }
     }
 
@@ -60,63 +71,85 @@ class LiteRtLmTranslationEngine @Inject constructor(
         onPartialText: (String) -> Unit = {},
     ): LlmTranslationOutput = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val engine = ensureInitialized(modelPath, accelerationMode, threads)
-            val convConfig = ConversationConfig(
-                systemInstruction = Contents.of(systemPrompt),
-                samplerConfig = SamplerConfig(
-                    topK = 20,
-                    topP = 0.85,
-                    temperature = 0.15,
-                    seed = 42,
-                ),
-                maxOutputToken = maxTokens.coerceIn(96, 1024),
-                thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-            )
-            val conversation = engine.createConversation(convConfig)
+            if (pendingRelease.getAndSet(false)) {
+                closeResourcesLocked()
+            }
             try {
-                val text = suspendCancellableCoroutine<String> { cont ->
-                    val buffer = StringBuilder()
-                    conversation.sendMessageStream(
-                        message = Message.user(userPrompt),
-                        callback = object : MessageCallback {
-                            override fun onMessage(message: Message) {
-                                val chunk = message.toString()
-                                if (chunk.isNotEmpty()) {
-                                    buffer.append(chunk)
-                                    onPartialText(buffer.toString())
-                                }
-                            }
-
-                            override fun onDone() {
-                                if (cont.isActive) {
-                                    cont.resume(buffer.toString())
-                                }
-                            }
-
-                            override fun onError(throwable: Throwable) {
-                                if (cont.isActive) {
-                                    cont.resumeWithException(throwable)
-                                }
-                            }
-                        },
-                        maxOutputToken = maxTokens.coerceIn(96, 1024),
-                        thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-                    )
-                    cont.invokeOnCancellation {
-                        runCatching { conversation.close() }
-                    }
-                }
-                LlmTranslationOutput(
-                    text = text,
-                    activeBackendLabel = resolvedBackendLabel,
+                val engine = ensureInitialized(modelPath, accelerationMode, threads)
+                val convConfig = ConversationConfig(
+                    systemInstruction = Contents.of(systemPrompt),
+                    samplerConfig = SamplerConfig(
+                        topK = 20,
+                        topP = 0.85,
+                        temperature = 0.15,
+                        seed = 42,
+                    ),
+                    maxOutputToken = maxTokens.coerceIn(96, 1024),
+                    thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
                 )
+                val conversation = engine.createConversation(convConfig)
+                try {
+                    val text = suspendCancellableCoroutine<String> { cont ->
+                        val buffer = StringBuilder()
+                        conversation.sendMessageStream(
+                            message = Message.user(userPrompt),
+                            callback = object : MessageCallback {
+                                override fun onMessage(message: Message) {
+                                    if (!cont.isActive) return
+                                    val chunk = message.toString()
+                                    if (chunk.isNotEmpty()) {
+                                        buffer.append(chunk)
+                                        onPartialText(buffer.toString())
+                                    }
+                                }
+
+                                override fun onDone() {
+                                    if (cont.isActive) {
+                                        cont.resume(buffer.toString())
+                                    }
+                                }
+
+                                override fun onError(throwable: Throwable) {
+                                    if (cont.isActive) {
+                                        cont.resumeWithException(throwable)
+                                    }
+                                }
+                            },
+                            maxOutputToken = maxTokens.coerceIn(96, 1024),
+                            thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
+                        )
+                        cont.invokeOnCancellation {
+                            runCatching { conversation.cancelProcess() }
+                        }
+                    }
+                    LlmTranslationOutput(
+                        text = text,
+                        activeBackendLabel = resolvedBackendLabel,
+                    )
+                } finally {
+                    runCatching { conversation.close() }
+                }
             } finally {
-                runCatching { conversation.close() }
+                if (pendingRelease.getAndSet(false)) {
+                    closeResourcesLocked()
+                }
             }
         }
     }
 
     fun release() {
+        pendingRelease.set(true)
+        if (mutex.tryLock()) {
+            try {
+                pendingRelease.set(false)
+                closeResourcesLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
+    }
+
+    private fun closeResourcesLocked() {
         val current = activeEngine
         activeEngine = null
         loadedModelPath = null
@@ -148,7 +181,7 @@ class LiteRtLmTranslationEngine @Inject constructor(
         if (!file.exists()) {
             error("번역 모델 파일이 설치되어 있지 않습니다.")
         }
-        release()
+        closeResourcesLocked()
 
         val cacheDir = File(context.cacheDir, "litert_cache").apply {
             if (!exists()) mkdirs()

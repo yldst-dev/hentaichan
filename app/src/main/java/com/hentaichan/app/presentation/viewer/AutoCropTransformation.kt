@@ -35,41 +35,49 @@ class AutoCropTransformation(
             input
         }
 
-        val referenceColor = readable[0, 0]
-        if (!isUniformMarginColor(referenceColor)) return input
+        var result: Bitmap? = null
+        try {
+            val referenceColor = readable[0, 0]
+            if (!isUniformMarginColor(referenceColor)) return input
 
-        val maxHorizontalCrop = (width * maxCropRatio).toInt()
-        val maxVerticalCrop = (height * maxCropRatio).toInt()
+            val maxHorizontalCrop = (width * maxCropRatio).toInt()
+            val maxVerticalCrop = (height * maxCropRatio).toInt()
 
-        var top = 0
-        while (top < maxVerticalCrop && isUniformRow(readable, top, width, referenceColor)) {
-            top += 2
+            var top = 0
+            while (top < maxVerticalCrop && isUniformRow(readable, top, width, referenceColor)) {
+                top += 2
+            }
+
+            var bottom = height - 1
+            while (bottom > height - 1 - maxVerticalCrop && isUniformRow(readable, bottom, width, referenceColor)) {
+                bottom -= 2
+            }
+
+            var left = 0
+            while (left < maxHorizontalCrop && isUniformColumn(readable, left, top, bottom, referenceColor)) {
+                left += 2
+            }
+
+            var right = width - 1
+            while (right > width - 1 - maxHorizontalCrop && isUniformColumn(readable, right, top, bottom, referenceColor)) {
+                right -= 2
+            }
+
+            val croppedWidth = right - left + 1
+            val croppedHeight = bottom - top + 1
+            val trimmedAny = left >= 4 || top >= 4 || (width - 1 - right) >= 4 || (height - 1 - bottom) >= 4
+
+            if (!trimmedAny || croppedWidth < 32 || croppedHeight < 32) {
+                return input
+            }
+
+            result = Bitmap.createBitmap(readable, left, top, croppedWidth, croppedHeight)
+            return result
+        } finally {
+            if (readable !== input && result !== readable && !readable.isRecycled) {
+                readable.recycle()
+            }
         }
-
-        var bottom = height - 1
-        while (bottom > height - 1 - maxVerticalCrop && isUniformRow(readable, bottom, width, referenceColor)) {
-            bottom -= 2
-        }
-
-        var left = 0
-        while (left < maxHorizontalCrop && isUniformColumn(readable, left, top, bottom, referenceColor)) {
-            left += 2
-        }
-
-        var right = width - 1
-        while (right > width - 1 - maxHorizontalCrop && isUniformColumn(readable, right, top, bottom, referenceColor)) {
-            right -= 2
-        }
-
-        val croppedWidth = right - left + 1
-        val croppedHeight = bottom - top + 1
-        val trimmedAny = left >= 4 || top >= 4 || (width - 1 - right) >= 4 || (height - 1 - bottom) >= 4
-
-        if (!trimmedAny || croppedWidth < 32 || croppedHeight < 32) {
-            return input
-        }
-
-        return Bitmap.createBitmap(readable, left, top, croppedWidth, croppedHeight)
     }
 
     private fun isUniformMarginColor(pixel: Int): Boolean {

@@ -122,8 +122,8 @@ import kotlin.math.abs
 fun ExploreScreen(
     windowWidthSizeClass: WindowWidthSizeClass,
     onGalleryClick: (Long) -> Unit,
-    onReturnToGallery: (Long) -> Unit = onGalleryClick,
     modifier: Modifier = Modifier,
+    onReturnToGallery: (Long) -> Unit = onGalleryClick,
     isSplitPaneActive: Boolean = false,
     isPrivacyModeActive: Boolean = false,
     onTogglePrivacyMode: () -> Unit = {},

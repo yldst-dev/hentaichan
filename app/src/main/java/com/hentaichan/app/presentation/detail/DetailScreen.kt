@@ -197,7 +197,7 @@ fun DetailScreen(
                     }
                 },
                 actions = {
-                    uiState.detail?.gallery?.let { gallery ->
+                    uiState.detail?.gallery?.takeIf { it.id > 0L }?.let { gallery ->
                         IconButton(
                             onClick = {
                                 haptics.click()

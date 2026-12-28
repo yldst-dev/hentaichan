@@ -3,8 +3,17 @@ package com.hentaichan.app.presentation.navigation
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.BackEventCompat
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -84,6 +93,7 @@ private enum class TopDestination(
 private const val ROUTE_MAIN = "main"
 private const val ROUTE_DETAIL = "detail/{galleryId}"
 private const val ROUTE_VIEWER = "viewer/{galleryId}?startPage={startPage}"
+private const val BACK_TRANSITION_DURATION_MS = 280
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -125,8 +135,24 @@ fun HentaiChanRootApp(
             startDestination = ROUTE_MAIN,
             enterTransition = { fadeIn() },
             exitTransition = { fadeOut() },
-            popEnterTransition = { fadeIn() },
-            popExitTransition = { fadeOut() },
+            popEnterTransition = {
+                backPopEnterTransition(fromRight = false, easing = FastOutSlowInEasing)
+            },
+            popExitTransition = {
+                backPopExitTransition(toLeft = false, easing = FastOutSlowInEasing)
+            },
+            predictivePopEnterTransition = { swipeEdge ->
+                backPopEnterTransition(
+                    fromRight = swipeEdge == BackEventCompat.EDGE_RIGHT,
+                    easing = LinearEasing,
+                )
+            },
+            predictivePopExitTransition = { swipeEdge ->
+                backPopExitTransition(
+                    toLeft = swipeEdge == BackEventCompat.EDGE_RIGHT,
+                    easing = LinearEasing,
+                )
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             composable(ROUTE_MAIN) {
@@ -405,6 +431,31 @@ private fun MainTabShell(
             }
         }
     }
+}
+
+private fun backPopEnterTransition(
+    fromRight: Boolean,
+    easing: Easing,
+): EnterTransition {
+    val direction = if (fromRight) 1 else -1
+    return slideInHorizontally(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        initialOffsetX = { fullWidth -> direction * (fullWidth / 4) },
+    ) + fadeIn(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        initialAlpha = 0.85f,
+    )
+}
+
+private fun backPopExitTransition(
+    toLeft: Boolean,
+    easing: Easing,
+): ExitTransition {
+    val direction = if (toLeft) -1 else 1
+    return slideOutHorizontally(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        targetOffsetX = { fullWidth -> direction * fullWidth },
+    )
 }
 
 @Composable

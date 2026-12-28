@@ -3,6 +3,7 @@ package com.hentaichan.app.data.translation
 import com.hentaichan.app.domain.translation.BubbleDetectorEngine
 import com.hentaichan.app.domain.translation.LocalLlmEngine
 import com.hentaichan.app.domain.translation.MangaOcrEngine
+import com.hentaichan.app.domain.translation.VisionBubbleTranslator
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -24,4 +25,8 @@ abstract class TranslationModule {
     @Binds
     @Singleton
     abstract fun bindLocalLlmEngine(impl: HybridLocalLlmEngine): LocalLlmEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindVisionBubbleTranslator(impl: CodexGatewayTranslator): VisionBubbleTranslator
 }

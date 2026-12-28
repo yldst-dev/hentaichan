@@ -14,7 +14,9 @@ class SignedUrlRefreshInterceptor(
         val initialUrl = request.url.toString()
 
         if (signedUrlCache.isExpiringSoon(initialUrl)) {
-            val refreshedUrl = runBlocking { signedUrlCache.refreshUrlFor(initialUrl) }
+            val refreshedUrl = runCatching {
+                runBlocking { signedUrlCache.refreshUrlFor(initialUrl) }
+            }.getOrNull()
             if (refreshedUrl != null && refreshedUrl != initialUrl) {
                 request = request.newBuilder().url(refreshedUrl).build()
             }
@@ -22,8 +24,11 @@ class SignedUrlRefreshInterceptor(
 
         val response = chain.proceed(request)
         if (response.code == HTTP_FORBIDDEN || response.code == HTTP_GONE) {
-            val refreshedUrl = runBlocking { signedUrlCache.refreshUrlFor(request.url.toString()) }
-            if (refreshedUrl != null) {
+            val currentUrl = request.url.toString()
+            val refreshedUrl = runCatching {
+                runBlocking { signedUrlCache.refreshUrlFor(currentUrl) }
+            }.getOrNull()
+            if (refreshedUrl != null && refreshedUrl != currentUrl) {
                 response.close()
                 val retryRequest = request.newBuilder().url(refreshedUrl).build()
                 return chain.proceed(retryRequest)

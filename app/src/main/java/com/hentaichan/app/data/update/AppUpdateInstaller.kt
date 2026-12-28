@@ -77,6 +77,7 @@ class AppUpdateInstaller @Inject constructor(
             totalBytes = -1L,
         )
 
+        var tempFileRef: File? = null
         runCatching {
             val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply {
                 if (!exists()) mkdirs()
@@ -84,6 +85,7 @@ class AppUpdateInstaller @Inject constructor(
             val safeVersion = sanitizeVersionForFilename(release.versionName)
             val targetFile = File(updatesDir, "hentaichan-v$safeVersion.apk")
             val tempFile = File(updatesDir, "hentaichan-v$safeVersion.apk.part")
+            tempFileRef = tempFile
             updatesDir.listFiles()?.forEach { file ->
                 if (file.name != targetFile.name && file.name != tempFile.name) {
                     file.delete()
@@ -106,6 +108,7 @@ class AppUpdateInstaller @Inject constructor(
                 }
 
                 var downloaded = 0L
+                var lastEmit = 0L
                 val buffer = ByteArray(16 * 1024)
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
@@ -117,11 +120,15 @@ class AppUpdateInstaller @Inject constructor(
                                 error("설치 파일 크기가 허용 한도를 초과했습니다.")
                             }
                             output.write(buffer, 0, read)
-                            _installState.value = UpdateInstallState.Downloading(
-                                versionName = release.versionName,
-                                downloadedBytes = downloaded,
-                                totalBytes = totalBytes,
-                            )
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                _installState.value = UpdateInstallState.Downloading(
+                                    versionName = release.versionName,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = totalBytes,
+                                )
+                                lastEmit = now
+                            }
                         }
                         output.flush()
                     }
@@ -147,6 +154,7 @@ class AppUpdateInstaller @Inject constructor(
             )
             targetFile
         }.onFailure { error ->
+            tempFileRef?.delete()
             _installState.value = UpdateInstallState.Failed(
                 error.localizedMessage ?: "업데이트 파일 다운로드에 실패했습니다.",
             )
@@ -220,6 +228,7 @@ class AppUpdateInstaller @Inject constructor(
         private const val UPDATES_DIR_NAME = "updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val MAX_APK_BYTES = 200L * 1024L * 1024L
+        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
 
         fun isDirectApkUrl(url: String): Boolean {
             val path = url.substringBefore('?').substringBefore('#')

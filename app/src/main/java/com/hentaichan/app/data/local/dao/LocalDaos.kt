@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.hentaichan.app.data.local.entity.BlacklistEntity
 import com.hentaichan.app.data.local.entity.BookmarkEntity
 import com.hentaichan.app.data.local.entity.BookmarkFolderEntity
@@ -129,7 +130,7 @@ interface OfflineGalleryDao {
     @Query("SELECT * FROM offline_galleries WHERE gallery_id = :galleryId LIMIT 1")
     suspend fun getById(galleryId: Long): OfflineGalleryEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertGallery(entity: OfflineGalleryEntity)
 
     @Query("UPDATE offline_galleries SET status = :status, downloaded_pages = :downloadedPages, updated_at_millis = :updatedAt WHERE gallery_id = :galleryId")
@@ -144,7 +145,7 @@ interface OfflineGalleryDao {
     @Query("SELECT * FROM offline_pages WHERE gallery_id = :galleryId ORDER BY page_index ASC")
     suspend fun getPages(galleryId: Long): List<OfflinePageEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertPage(page: OfflinePageEntity)
 
     @Query("DELETE FROM offline_pages WHERE gallery_id = :galleryId")

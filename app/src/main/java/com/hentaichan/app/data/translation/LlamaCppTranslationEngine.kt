@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -17,6 +18,7 @@ import javax.inject.Singleton
 class LlamaCppTranslationEngine @Inject constructor() {
 
     private val mutex = Mutex()
+    private val pendingRelease = AtomicBoolean(false)
     private var loadedModel: LlamaModel? = null
     private var loadedModelPath: String? = null
     private var loadedThreads: Int = 0
@@ -25,8 +27,17 @@ class LlamaCppTranslationEngine @Inject constructor() {
 
     suspend fun prewarm(modelPath: String, threads: Int): String = withContext(Dispatchers.Default) {
         mutex.withLock {
-            ensureLoaded(modelPath, threads)
-            activeBackendLabel()
+            if (pendingRelease.getAndSet(false)) {
+                closeResourcesLocked()
+            }
+            try {
+                ensureLoaded(modelPath, threads)
+                activeBackendLabel()
+            } finally {
+                if (pendingRelease.getAndSet(false)) {
+                    closeResourcesLocked()
+                }
+            }
         }
     }
 
@@ -38,21 +49,42 @@ class LlamaCppTranslationEngine @Inject constructor() {
         maxTokens: Int,
     ): LlmTranslationOutput = withContext(Dispatchers.Default) {
         mutex.withLock {
-            val model = ensureLoaded(modelPath, threads)
-            val result = Llama.complete(
-                model = model,
-                prompt = userPrompt,
-                systemPrompt = systemPrompt,
-                maxTokens = maxTokens.coerceIn(96, 1024),
-            )
-            LlmTranslationOutput(
-                text = result.text,
-                activeBackendLabel = activeBackendLabel(),
-            )
+            if (pendingRelease.getAndSet(false)) {
+                closeResourcesLocked()
+            }
+            try {
+                val model = ensureLoaded(modelPath, threads)
+                val result = Llama.complete(
+                    model = model,
+                    prompt = userPrompt,
+                    systemPrompt = systemPrompt,
+                    maxTokens = maxTokens.coerceIn(96, 1024),
+                )
+                LlmTranslationOutput(
+                    text = result.text,
+                    activeBackendLabel = activeBackendLabel(),
+                )
+            } finally {
+                if (pendingRelease.getAndSet(false)) {
+                    closeResourcesLocked()
+                }
+            }
         }
     }
 
     fun release() {
+        pendingRelease.set(true)
+        if (mutex.tryLock()) {
+            try {
+                pendingRelease.set(false)
+                closeResourcesLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
+    }
+
+    private fun closeResourcesLocked() {
         val current = loadedModel
         loadedModel = null
         loadedModelPath = null
@@ -72,7 +104,7 @@ class LlamaCppTranslationEngine @Inject constructor() {
         if (!file.exists()) {
             error("번역 모델 파일이 설치되어 있지 않습니다.")
         }
-        release()
+        closeResourcesLocked()
         val config = LlamaConfig(
             contextSize = 2048,
             threads = clampedThreads,

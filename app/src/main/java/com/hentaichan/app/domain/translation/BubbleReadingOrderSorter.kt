@@ -1,5 +1,6 @@
 package com.hentaichan.app.domain.translation
 
+import java.util.IdentityHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -54,9 +55,18 @@ object BubbleReadingOrderSorter {
             }
         }
 
-        val keptTexts = suppressOverlaps(textCandidates)
-        val paired = keptTexts.map { textDet ->
-            val container = findTightestContainingBalloon(textDet, balloons)
+        val keptTexts = suppressOverlaps(textCandidates, balloons)
+        val matchedBalloons = keptTexts.map { textDet ->
+            textDet to findTightestContainingBalloon(textDet, balloons)
+        }
+        val balloonUsageCounts = HashMap<RawDetection, Int>()
+        for ((_, container) in matchedBalloons) {
+            if (container != null) {
+                balloonUsageCounts[container] = (balloonUsageCounts[container] ?: 0) + 1
+            }
+        }
+        val paired = matchedBalloons.map { (textDet, container) ->
+            val exclusiveContainer = container?.takeIf { (balloonUsageCounts[it] ?: 0) == 1 }
             DetectedBubble(
                 id = 0,
                 left = textDet.left,
@@ -65,10 +75,10 @@ object BubbleReadingOrderSorter {
                 bottom = textDet.bottom,
                 confidence = textDet.confidence,
                 isFreeText = textDet.classId == CLASS_TEXT_FREE && container == null,
-                balloonLeft = container?.left,
-                balloonTop = container?.top,
-                balloonRight = container?.right,
-                balloonBottom = container?.bottom,
+                balloonLeft = exclusiveContainer?.left,
+                balloonTop = exclusiveContainer?.top,
+                balloonRight = exclusiveContainer?.right,
+                balloonBottom = exclusiveContainer?.bottom,
             )
         }
 
@@ -133,14 +143,29 @@ object BubbleReadingOrderSorter {
         return ordered
     }
 
-    private fun suppressOverlaps(candidates: List<RawDetection>): List<RawDetection> {
+    private fun suppressOverlaps(
+        candidates: List<RawDetection>,
+        balloons: List<RawDetection>,
+    ): List<RawDetection> {
         val sorted = candidates.sortedByDescending { it.confidence }
+        val balloonByCand = IdentityHashMap<RawDetection, RawDetection?>(sorted.size)
+        for (cand in sorted) {
+            balloonByCand[cand] = findTightestContainingBalloon(cand, balloons)
+        }
         val kept = mutableListOf<RawDetection>()
         for (cand in sorted) {
+            val candBalloon = balloonByCand[cand]
             val duplicated = kept.any { existing ->
                 val iou = intersectionOverUnion(existing, cand)
+                if (iou >= NMS_IOU_THRESHOLD) return@any true
                 val cont = maxContainment(existing, cand)
-                iou >= NMS_IOU_THRESHOLD || cont >= NMS_CONTAINMENT_THRESHOLD
+                if (cont < NMS_CONTAINMENT_THRESHOLD) return@any false
+                val existingBalloon = balloonByCand[existing]
+                val distinctBalloons = candBalloon != null &&
+                    existingBalloon != null &&
+                    candBalloon != existingBalloon &&
+                    intersectionOverUnion(existingBalloon, candBalloon) < NMS_IOU_THRESHOLD
+                !distinctBalloons
             }
             if (!duplicated) kept.add(cand)
         }

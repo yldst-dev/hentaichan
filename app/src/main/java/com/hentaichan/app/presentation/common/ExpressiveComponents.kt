@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -21,8 +22,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -31,7 +34,14 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -39,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +72,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hentaichan.app.data.repository.PendingUndoBanner
+import com.hentaichan.app.domain.translation.CodexModelOption
 
 object ShadowlessDefaults {
     @Composable
@@ -181,15 +193,15 @@ fun ExpressiveSearchBar(
     query: String,
     placeholder: String,
     hasActiveFilters: Boolean,
-    isPrivacyModeActive: Boolean = false,
-    onTogglePrivacyMode: (() -> Unit)? = null,
-    onTriggerPrivacyShield: (() -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onClear: () -> Unit,
     onFilterClick: () -> Unit,
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    isPrivacyModeActive: Boolean = false,
+    onTogglePrivacyMode: (() -> Unit)? = null,
+    onTriggerPrivacyShield: (() -> Unit)? = null,
 ) {
     val haptics = LocalAppHaptics.current
     var isFocused by remember { mutableStateOf(false) }
@@ -474,6 +486,151 @@ fun ExpressiveEmptyState(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CodexModelDropdown(
+    selectedModelId: String,
+    models: List<CodexModelOption>,
+    isEnabled: Boolean,
+    isLoading: Boolean,
+    placeholderText: String,
+    errorMessage: String?,
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalAppHaptics.current
+    var expanded by remember { mutableStateOf(false) }
+    val canExpand = isEnabled && !isLoading && models.isNotEmpty()
+    val selectedOption = models.firstOrNull { it.id.equals(selectedModelId, ignoreCase = true) }
+    val displayValue = when {
+        !isEnabled -> ""
+        isLoading -> "모델 목록 불러오는 중..."
+        selectedOption != null -> selectedOption.displayName
+        models.isNotEmpty() -> models.first().displayName
+        else -> ""
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ExposedDropdownMenuBox(
+                expanded = expanded && canExpand,
+                onExpandedChange = { next ->
+                    if (canExpand) {
+                        expanded = next
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                OutlinedTextField(
+                    value = displayValue,
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = isEnabled,
+                    singleLine = true,
+                    label = { Text("비전 모델") },
+                    placeholder = { Text(placeholderText) },
+                    trailingIcon = {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && canExpand)
+                        }
+                    },
+                    colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = canExpand),
+                )
+
+                ExposedDropdownMenu(
+                    expanded = expanded && canExpand,
+                    onDismissRequest = { expanded = false },
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.heightIn(max = 360.dp),
+                ) {
+                    models.forEach { option ->
+                        val isSelected = option.id.equals(selectedModelId, ignoreCase = true)
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = option.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!option.displayName.equals(option.id, ignoreCase = true)) {
+                                        Text(
+                                            text = option.id,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                haptics.tick()
+                                expanded = false
+                                onSelectModel(option.id)
+                            },
+                            contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
+                        )
+                    }
+                }
+            }
+
+            if (isEnabled) {
+                IconButton(
+                    onClick = {
+                        haptics.click()
+                        onRefreshModels()
+                    },
+                    enabled = !isLoading,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "모델 목록 새로고침",
+                    )
+                }
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank() && isEnabled) {
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
             )
         }
     }

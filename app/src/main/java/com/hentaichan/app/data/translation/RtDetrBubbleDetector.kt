@@ -18,6 +18,7 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.EnumSet
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -25,6 +26,7 @@ import javax.inject.Singleton
 class RtDetrBubbleDetector @Inject constructor() : BubbleDetectorEngine {
 
     private val mutex = Mutex()
+    private val pendingRelease = AtomicBoolean(false)
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var loadedPath: String? = null
@@ -39,81 +41,102 @@ class RtDetrBubbleDetector @Inject constructor() : BubbleDetectorEngine {
     ): List<DetectedBubble> = withContext(Dispatchers.Default) {
         if (bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
         mutex.withLock {
-            val activeSession = ensureSession(modelPath, useHardwareAccelerator) ?: return@withLock emptyList()
-            val activeEnv = env ?: return@withLock emptyList()
-
-            val scaled = if (bitmap.width == INPUT_SIZE && bitmap.height == INPUT_SIZE) {
-                bitmap
-            } else {
-                Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true)
+            if (pendingRelease.getAndSet(false)) {
+                closeResourcesLocked()
             }
-            val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
-            scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-            if (scaled !== bitmap) scaled.recycle()
-
-            val chw = rgbPixelsToChwNormalized(pixels, INPUT_SIZE, INPUT_SIZE)
-            val imagesTensor = OnnxTensor.createTensor(
-                activeEnv,
-                FloatBuffer.wrap(chw),
-                longArrayOf(1L, 3L, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()),
-            )
-            val sizesTensor = OnnxTensor.createTensor(
-                activeEnv,
-                LongBuffer.wrap(longArrayOf(bitmap.width.toLong(), bitmap.height.toLong())),
-                longArrayOf(1L, 2L),
-            )
-
             try {
-                activeSession.run(
-                    mapOf(
-                        "images" to imagesTensor,
-                        "orig_target_sizes" to sizesTensor,
-                    ),
-                ).use { result ->
-                    val labels = (result.get("labels").orElse(null) as? OnnxTensor)
-                        ?.longBuffer
-                        ?.let(::readLongBuffer)
-                        ?: return@withLock emptyList()
-                    val boxes = (result.get("boxes").orElse(null) as? OnnxTensor)
-                        ?.floatBuffer
-                        ?.let(::readFloatBuffer)
-                        ?: return@withLock emptyList()
-                    val scores = (result.get("scores").orElse(null) as? OnnxTensor)
-                        ?.floatBuffer
-                        ?.let(::readFloatBuffer)
-                        ?: return@withLock emptyList()
+                val activeSession = ensureSession(modelPath, useHardwareAccelerator) ?: return@withLock emptyList()
+                val activeEnv = env ?: return@withLock emptyList()
 
-                    val raw = ArrayList<RawDetection>(scores.size)
-                    val count = minOf(labels.size, scores.size, boxes.size / 4)
-                    for (i in 0 until count) {
-                        val base = i * 4
-                        raw.add(
-                            RawDetection(
-                                classId = labels[i],
-                                confidence = scores[i],
-                                left = boxes[base],
-                                top = boxes[base + 1],
-                                right = boxes[base + 2],
-                                bottom = boxes[base + 3],
-                            ),
+                val scaled = if (bitmap.width == INPUT_SIZE && bitmap.height == INPUT_SIZE) {
+                    bitmap
+                } else {
+                    Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true)
+                }
+                val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+                scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+                if (scaled !== bitmap) scaled.recycle()
+
+                val chw = rgbPixelsToChwNormalized(pixels, INPUT_SIZE, INPUT_SIZE)
+                val imagesTensor = OnnxTensor.createTensor(
+                    activeEnv,
+                    FloatBuffer.wrap(chw),
+                    longArrayOf(1L, 3L, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()),
+                )
+                val sizesTensor = OnnxTensor.createTensor(
+                    activeEnv,
+                    LongBuffer.wrap(longArrayOf(bitmap.width.toLong(), bitmap.height.toLong())),
+                    longArrayOf(1L, 2L),
+                )
+
+                try {
+                    activeSession.run(
+                        mapOf(
+                            "images" to imagesTensor,
+                            "orig_target_sizes" to sizesTensor,
+                        ),
+                    ).use { result ->
+                        val labels = (result.get("labels").orElse(null) as? OnnxTensor)
+                            ?.longBuffer
+                            ?.let(::readLongBuffer)
+                            ?: return@withLock emptyList()
+                        val boxes = (result.get("boxes").orElse(null) as? OnnxTensor)
+                            ?.floatBuffer
+                            ?.let(::readFloatBuffer)
+                            ?: return@withLock emptyList()
+                        val scores = (result.get("scores").orElse(null) as? OnnxTensor)
+                            ?.floatBuffer
+                            ?.let(::readFloatBuffer)
+                            ?: return@withLock emptyList()
+
+                        val raw = ArrayList<RawDetection>(scores.size)
+                        val count = minOf(labels.size, scores.size, boxes.size / 4)
+                        for (i in 0 until count) {
+                            val base = i * 4
+                            raw.add(
+                                RawDetection(
+                                    classId = labels[i],
+                                    confidence = scores[i],
+                                    left = boxes[base],
+                                    top = boxes[base + 1],
+                                    right = boxes[base + 2],
+                                    bottom = boxes[base + 3],
+                                ),
+                            )
+                        }
+                        BubbleReadingOrderSorter.filterAndSort(
+                            detections = raw,
+                            imageWidth = bitmap.width,
+                            imageHeight = bitmap.height,
+                            confidenceThreshold = confidenceThreshold,
+                            direction = direction,
                         )
                     }
-                    BubbleReadingOrderSorter.filterAndSort(
-                        detections = raw,
-                        imageWidth = bitmap.width,
-                        imageHeight = bitmap.height,
-                        confidenceThreshold = confidenceThreshold,
-                        direction = direction,
-                    )
+                } finally {
+                    imagesTensor.close()
+                    sizesTensor.close()
                 }
             } finally {
-                imagesTensor.close()
-                sizesTensor.close()
+                if (pendingRelease.getAndSet(false)) {
+                    closeResourcesLocked()
+                }
             }
         }
     }
 
     override fun release() {
+        pendingRelease.set(true)
+        if (mutex.tryLock()) {
+            try {
+                pendingRelease.set(false)
+                closeResourcesLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
+    }
+
+    private fun closeResourcesLocked() {
         runCatching { session?.close() }
         session = null
         loadedPath = null
@@ -126,7 +149,7 @@ class RtDetrBubbleDetector @Inject constructor() : BubbleDetectorEngine {
         }
         val file = File(modelPath)
         if (!file.exists()) return null
-        release()
+        closeResourcesLocked()
         val environment = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 

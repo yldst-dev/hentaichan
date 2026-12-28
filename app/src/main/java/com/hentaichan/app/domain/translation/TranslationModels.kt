@@ -2,6 +2,16 @@ package com.hentaichan.app.domain.translation
 
 import kotlinx.serialization.Serializable
 
+enum class TranslationBackendMode(val shortLabel: String) {
+    LOCAL_ON_DEVICE("로컬 온디바이스"),
+    CODEX_GATEWAY("비전 API"),
+}
+
+enum class CodexWireApi(val shortLabel: String) {
+    RESPONSES("Responses API"),
+    CHAT_COMPLETIONS("Chat Completions"),
+}
+
 enum class HardwareAccelerationMode(val shortLabel: String) {
     AUTO("자동"),
     NPU("NPU"),
@@ -125,6 +135,16 @@ object LocalTranslationCatalog {
         return if (llm != null) coreVisionArtifacts() + llm else coreVisionArtifacts()
     }
 
+    fun requiredArtifactsFor(
+        settings: LocalTranslationSettings,
+        socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64,
+    ): List<TranslationModelArtifact> {
+        return when (settings.backendMode) {
+            TranslationBackendMode.CODEX_GATEWAY -> listOf(DETECTOR)
+            TranslationBackendMode.LOCAL_ON_DEVICE -> requiredArtifactsFor(settings.selectedProfile, socFamily)
+        }
+    }
+
     fun totalDownloadBytes(
         profile: LocalModelProfile,
         socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64,
@@ -134,6 +154,7 @@ object LocalTranslationCatalog {
 }
 
 data class LocalTranslationSettings(
+    val backendMode: TranslationBackendMode = TranslationBackendMode.LOCAL_ON_DEVICE,
     val selectedProfile: LocalModelProfile = LocalModelProfile.QWEN3_0_6B_FAST,
     val accelerationMode: HardwareAccelerationMode = HardwareAccelerationMode.AUTO,
     val customModelDisplayName: String = "",
@@ -141,8 +162,48 @@ data class LocalTranslationSettings(
     val autoPrefetchNextPages: Boolean = true,
     val confidenceThreshold: Float = 0.28f,
     val threadCount: Int = 4,
+    val codexGatewaySource: CodexGatewaySource = CodexGatewaySource.EMBEDDED,
+    val codexGatewayUrl: String = "",
+    val codexApiKey: String = "",
+    val codexModel: String = DEFAULT_CODEX_MODEL,
+    val codexWireApi: CodexWireApi = CodexWireApi.RESPONSES,
+    val codexOAuthSignedIn: Boolean = false,
+    val codexOAuthEmail: String = "",
+    val openRouterApiKey: String = "",
+    val openRouterModel: String = DEFAULT_OPENROUTER_MODEL,
 ) {
+    val activeVisionModel: String
+        get() = when (codexGatewaySource) {
+            CodexGatewaySource.OPENROUTER -> openRouterModel
+            CodexGatewaySource.EMBEDDED, CodexGatewaySource.EXTERNAL -> codexModel
+        }
+
+    val hasValidCodexConfig: Boolean
+        get() = when (codexGatewaySource) {
+            CodexGatewaySource.EMBEDDED -> codexOAuthSignedIn && codexModel.trim().isNotEmpty()
+            CodexGatewaySource.OPENROUTER ->
+                openRouterApiKey.trim().isNotEmpty() && openRouterModel.trim().isNotEmpty()
+            CodexGatewaySource.EXTERNAL -> {
+                val trimmed = codexGatewayUrl.trim()
+                (trimmed.startsWith("http://") || trimmed.startsWith("https://")) &&
+                    trimmed.length > 10 &&
+                    codexModel.trim().isNotEmpty()
+            }
+        }
+
     fun modelSignature(socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64): String {
+        if (backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+            return when (codexGatewaySource) {
+                CodexGatewaySource.OPENROUTER -> {
+                    val normalizedModel = openRouterModel.trim().lowercase().ifBlank { DEFAULT_OPENROUTER_MODEL }
+                    "openrouter_vision:$normalizedModel"
+                }
+                CodexGatewaySource.EMBEDDED, CodexGatewaySource.EXTERNAL -> {
+                    val normalizedModel = codexModel.trim().lowercase().ifBlank { DEFAULT_CODEX_MODEL }
+                    "codex_vision:$normalizedModel"
+                }
+            }
+        }
         return when (selectedProfile) {
             LocalModelProfile.CUSTOM_LOCAL ->
                 "custom:${customModelDisplayName.ifBlank { "local" }}"
@@ -151,12 +212,24 @@ data class LocalTranslationSettings(
             else -> selectedProfile.name.lowercase()
         }
     }
+
+    companion object {
+        const val DEFAULT_CODEX_MODEL = "gpt-5.4-mini"
+        const val DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+        val CODEX_MODEL_PRESETS = listOf(
+            "gpt-5.4-mini",
+            "gpt-5.4",
+            "gpt-5.3-codex",
+            "gpt-5-mini",
+        )
+    }
 }
 
 sealed interface ModelInstallStatus {
     data class NotInstalled(
         val missingBytes: Long,
         val missingCustomModel: Boolean = false,
+        val missingGatewayConfig: Boolean = false,
     ) : ModelInstallStatus
 
     data class Downloading(

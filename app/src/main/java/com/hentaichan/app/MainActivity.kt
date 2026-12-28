@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.core.net.toUri
 import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -102,6 +103,8 @@ class MainActivity : FragmentActivity() {
         setContent {
             val privacySettings by settingsRepository.privacySettings
                 .collectAsStateWithLifecycle()
+            val isPrivacyHydrated by settingsRepository.isPrivacyHydrated
+                .collectAsStateWithLifecycle()
             val hapticsEnabled by settingsRepository.hapticsEnabled
                 .collectAsStateWithLifecycle(initialValue = true)
             val availableUpdate by appUpdateChecker.availableUpdate.collectAsStateWithLifecycle()
@@ -160,6 +163,14 @@ class MainActivity : FragmentActivity() {
                 LocalAppHaptics provides appHaptics,
             ) {
                 HentaiChanTheme {
+                    if (!isPrivacyHydrated) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surface),
+                        )
+                        return@HentaiChanTheme
+                    }
                     Box(modifier = Modifier.fillMaxSize()) {
                         HentaiChanRootApp(
                             windowWidthSizeClass = windowWidthSizeClass,
@@ -184,6 +195,9 @@ class MainActivity : FragmentActivity() {
 
                         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
                         if (isLocked) {
+                            BackHandler(enabled = true) {
+                                finish()
+                            }
                             AppLockOverlay(
                                 activity = this@MainActivity,
                                 privacySettings = privacySettings,
@@ -194,6 +208,7 @@ class MainActivity : FragmentActivity() {
                                 },
                             )
                         } else if (isPrivacyCurtainActive) {
+                            BackHandler(enabled = true) {}
                             QuickPrivacyCurtainOverlay(
                                 onDismiss = {
                                     appHaptics.tick()

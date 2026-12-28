@@ -291,7 +291,9 @@ class ExploreViewModel @Inject constructor(
                 freeWords.add(token)
             }
         }
-        searchSessionStore.setFreeText(freeWords.joinToString(" "))
+        if (freeWords.isNotEmpty()) {
+            searchSessionStore.setFreeText(freeWords.joinToString(" "))
+        }
         _uiState.update {
             it.copy(searchInput = "", suggestions = emptyList(), isSuggestionsVisible = false)
         }

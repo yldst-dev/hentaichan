@@ -11,6 +11,7 @@ import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.TranslationBackendMode
 import com.hentaichan.app.domain.translation.TranslationModelArtifact
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +36,7 @@ import java.io.FileOutputStream
 import java.net.ProxySelector
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
@@ -46,6 +49,8 @@ class LocalModelManager @Inject constructor(
     proxySelector: ProxySelector,
 ) {
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeCall = AtomicReference<Call?>(null)
+    @Volatile
     private var activeDownloadJob: Job? = null
 
     val deviceAcceleratorInfo: DeviceAcceleratorInfo = DeviceAcceleratorDetector.detect(
@@ -113,6 +118,9 @@ class LocalModelManager @Inject constructor(
     }
 
     fun isProfileReady(settings: LocalTranslationSettings): Boolean {
+        if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+            return isArtifactInstalled(LocalTranslationCatalog.DETECTOR) && settings.hasValidCodexConfig
+        }
         val visionReady = LocalTranslationCatalog.coreVisionArtifacts().all(::isArtifactInstalled)
         if (!visionReady) return false
         return if (settings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
@@ -137,10 +145,15 @@ class LocalModelManager @Inject constructor(
     fun startDownload(profile: LocalModelProfile) {
         if (activeDownloadJob?.isActive == true) return
         activeDownloadJob = downloadScope.launch {
-            val required = LocalTranslationCatalog.requiredArtifactsFor(
-                profile = profile,
-                socFamily = deviceAcceleratorInfo.socFamily,
-            )
+            val currentSettings = settingsRepository.localTranslationSettings.first()
+            val required = if (currentSettings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+                listOf(LocalTranslationCatalog.DETECTOR)
+            } else {
+                LocalTranslationCatalog.requiredArtifactsFor(
+                    profile = profile,
+                    socFamily = deviceAcceleratorInfo.socFamily,
+                )
+            }
             val missing = required.filterNot(::isArtifactInstalled)
             if (missing.isEmpty()) {
                 refreshStatusFor(settingsRepository.localTranslationSettings.first())
@@ -170,16 +183,22 @@ class LocalModelManager @Inject constructor(
                 refreshStatusFor(settingsRepository.localTranslationSettings.first())
                 throw cancel
             } catch (e: Exception) {
-                _installStatus.value = ModelInstallStatus.Error(
-                    message = e.localizedMessage ?: "모델 다운로드에 실패했습니다.",
-                )
+                if (activeDownloadJob?.isCancelled == true) {
+                    refreshStatusFor(settingsRepository.localTranslationSettings.first())
+                } else {
+                    _installStatus.value = ModelInstallStatus.Error(
+                        message = e.localizedMessage ?: "모델 다운로드에 실패했습니다.",
+                    )
+                }
+            } finally {
+                activeCall.getAndSet(null)?.cancel()
             }
         }
     }
 
     fun cancelDownload() {
         activeDownloadJob?.cancel()
-        activeDownloadJob = null
+        activeCall.getAndSet(null)?.cancel()
     }
 
     suspend fun importCustomModel(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -263,6 +282,29 @@ class LocalModelManager @Inject constructor(
     }
 
     private fun refreshStatusFor(settings: LocalTranslationSettings) {
+        if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+            val detectorMissing = if (isArtifactInstalled(LocalTranslationCatalog.DETECTOR)) {
+                0L
+            } else {
+                LocalTranslationCatalog.DETECTOR.expectedBytes
+            }
+            val missingGateway = !settings.hasValidCodexConfig
+            _installStatus.value = if (detectorMissing == 0L && !missingGateway) {
+                ModelInstallStatus.Ready(
+                    installedBytes = totalInstalledBytes(),
+                    profile = settings.selectedProfile,
+                    customModelName = settings.codexModel,
+                    activeBackendHint = "Codex 비전 · ${settings.codexModel}",
+                )
+            } else {
+                ModelInstallStatus.NotInstalled(
+                    missingBytes = detectorMissing,
+                    missingGatewayConfig = missingGateway,
+                )
+            }
+            return
+        }
+
         val profile = settings.selectedProfile
         val visionMissing = LocalTranslationCatalog.coreVisionArtifacts()
             .filterNot(::isArtifactInstalled)
@@ -303,45 +345,42 @@ class LocalModelManager @Inject constructor(
     ) {
         val target = File(modelsDir(), artifact.fileName)
         val part = File(modelsDir(), "${artifact.fileName}.part")
-        val existingBytes = if (part.exists() && part.length() < artifact.expectedBytes) part.length() else 0L
 
-        val requestBuilder = Request.Builder()
-            .url(artifact.downloadUrl)
-            .header("User-Agent", "HentaiChan-Android")
-        if (existingBytes > 0L) {
-            requestBuilder.header("Range", "bytes=$existingBytes-")
+        if (part.exists() && part.length() == artifact.expectedBytes) {
+            val hashMatches = artifact.sha256.isBlank() ||
+                sha256Hex(part).equals(artifact.sha256, ignoreCase = true)
+            if (hashMatches) {
+                onBytesRead(artifact.expectedBytes)
+                promotePartFile(part, target)
+                return
+            }
+            part.delete()
         }
 
-        val call = downloadClient.newCall(requestBuilder.build())
-        val response = call.execute()
-        response.use { res ->
-            if (!res.isSuccessful && res.code != 206) {
-                error("${artifact.label} 다운로드 실패 (HTTP ${res.code})")
-            }
-            val body = res.body ?: error("${artifact.label} 응답 본문이 비어 있습니다.")
-            val append = res.code == 206 && existingBytes > 0L
-            var downloaded = if (append) existingBytes else 0L
-            if (!append && part.exists()) part.delete()
+        if (part.exists() && part.length() > artifact.expectedBytes) {
+            part.delete()
+        }
 
-            FileOutputStream(part, append).use { output ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    var lastEmit = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 120L || downloaded >= artifact.expectedBytes) {
-                            onBytesRead(downloaded)
-                            lastEmit = now
-                        }
-                    }
-                }
-                output.flush()
-            }
+        val existingBytes = if (part.exists() && part.length() in 1L until artifact.expectedBytes) {
+            part.length()
+        } else {
+            0L
+        }
+
+        val resumedOk = executeArtifactDownload(
+            artifact = artifact,
+            part = part,
+            existingBytes = existingBytes,
+            onBytesRead = onBytesRead,
+        )
+        if (!resumedOk && existingBytes > 0L) {
+            part.delete()
+            executeArtifactDownload(
+                artifact = artifact,
+                part = part,
+                existingBytes = 0L,
+                onBytesRead = onBytesRead,
+            )
         }
 
         if (artifact.sha256.isNotBlank()) {
@@ -352,6 +391,65 @@ class LocalModelManager @Inject constructor(
             }
         }
 
+        promotePartFile(part, target)
+    }
+
+    private suspend fun executeArtifactDownload(
+        artifact: TranslationModelArtifact,
+        part: File,
+        existingBytes: Long,
+        onBytesRead: (Long) -> Unit,
+    ): Boolean {
+        val requestBuilder = Request.Builder()
+            .url(artifact.downloadUrl)
+            .header("User-Agent", "HentaiChan-Android")
+        if (existingBytes > 0L) {
+            requestBuilder.header("Range", "bytes=$existingBytes-")
+        }
+
+        val call = downloadClient.newCall(requestBuilder.build())
+        activeCall.set(call)
+        try {
+            val response = call.execute()
+            response.use { res ->
+                if (res.code == 416 && existingBytes > 0L) {
+                    return false
+                }
+                if (!res.isSuccessful && res.code != 206) {
+                    error("${artifact.label} 다운로드 실패 (HTTP ${res.code})")
+                }
+                val body = res.body ?: error("${artifact.label} 응답 본문이 비어 있습니다.")
+                val append = res.code == 206 && existingBytes > 0L
+                var downloaded = if (append) existingBytes else 0L
+                if (!append && part.exists()) part.delete()
+
+                FileOutputStream(part, append).use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var lastEmit = 0L
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 120L || downloaded >= artifact.expectedBytes) {
+                                onBytesRead(downloaded)
+                                lastEmit = now
+                            }
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            return true
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
+    private fun promotePartFile(part: File, target: File) {
         if (target.exists()) target.delete()
         if (!part.renameTo(target)) {
             part.copyTo(target, overwrite = true)

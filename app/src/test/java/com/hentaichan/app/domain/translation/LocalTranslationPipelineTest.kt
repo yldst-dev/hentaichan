@@ -1,9 +1,17 @@
 package com.hentaichan.app.domain.translation
 
+import androidx.compose.ui.layout.ContentScale
 import com.hentaichan.app.data.translation.LocalModelManager
+import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
+import com.hentaichan.app.presentation.viewer.DisplayRect
+import com.hentaichan.app.presentation.viewer.computeDisplayedImageRect
+import com.hentaichan.app.presentation.viewer.rectsIntersect
+import com.hentaichan.app.presentation.viewer.resolveBubbleOverlayLayouts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -153,5 +161,145 @@ class LocalTranslationPipelineTest {
         assertTrue(LocalModelManager.isZipHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
         assertTrue(LocalModelManager.isLiteRtModelName("qwen3-0.6b.litertlm"))
         assertFalse(LocalModelManager.isGgufHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04)))
+    }
+
+    @Test
+    fun sharedBalloonWithMultipleTextBlocksUsesIndividualTextBounds() {
+        val raw = listOf(
+            RawDetection(BubbleReadingOrderSorter.CLASS_BUBBLE, 0.96f, 100f, 100f, 500f, 700f),
+            RawDetection(BubbleReadingOrderSorter.CLASS_TEXT_BUBBLE, 0.92f, 300f, 140f, 460f, 360f),
+            RawDetection(BubbleReadingOrderSorter.CLASS_TEXT_BUBBLE, 0.90f, 140f, 420f, 300f, 650f),
+        )
+
+        val sorted = BubbleReadingOrderSorter.filterAndSort(
+            detections = raw,
+            imageWidth = 1000,
+            imageHeight = 1400,
+            confidenceThreshold = 0.28f,
+            direction = ReadingDirection.MANGA_RTL,
+        )
+
+        assertEquals(2, sorted.size)
+        assertNull(sorted[0].balloonLeft)
+        assertNull(sorted[1].balloonLeft)
+        assertFalse(sorted[0].isFreeText)
+        assertFalse(sorted[1].isFreeText)
+    }
+
+    @Test
+    fun cacheSignatureDistinguishesAutoCropAndFillWidthDoesNotSquashHeight() {
+        val rawSig = MangaTranslationOrchestrator.cacheSignatureFor("qwen3_0_6b_fast", autoCrop = false)
+        val cropSig = MangaTranslationOrchestrator.cacheSignatureFor("qwen3_0_6b_fast", autoCrop = true)
+        assertNotEquals(rawSig, cropSig)
+
+        val rect = computeDisplayedImageRect(
+            canvasWidth = 1000f,
+            canvasHeight = 1200f,
+            imageAspectRatio = 0.5f,
+            contentScale = ContentScale.FillWidth,
+        )
+        assertEquals(1000f, rect.width, 0.01f)
+        assertEquals(2000f, rect.height, 0.01f)
+        assertEquals(-400f, rect.top, 0.01f)
+    }
+
+    @Test
+    fun overlappingDistinctBalloonsAreNotSuppressedByContainment() {
+        val raw = listOf(
+            RawDetection(BubbleReadingOrderSorter.CLASS_BUBBLE, 0.96f, 200f, 100f, 700f, 600f),
+            RawDetection(BubbleReadingOrderSorter.CLASS_BUBBLE, 0.94f, 520f, 110f, 690f, 270f),
+            RawDetection(BubbleReadingOrderSorter.CLASS_TEXT_BUBBLE, 0.93f, 240f, 140f, 660f, 560f),
+            RawDetection(BubbleReadingOrderSorter.CLASS_TEXT_BUBBLE, 0.89f, 540f, 130f, 660f, 250f),
+        )
+
+        val sorted = BubbleReadingOrderSorter.filterAndSort(
+            detections = raw,
+            imageWidth = 1000,
+            imageHeight = 1400,
+            confidenceThreshold = 0.28f,
+            direction = ReadingDirection.MANGA_RTL,
+        )
+
+        assertEquals(2, sorted.size)
+    }
+
+    @Test
+    fun overlappingOverlayBubblesSortLargerBehindAndKeepBothTextsVisible() {
+        val imageRect = DisplayRect(0f, 0f, 1000f, 1400f)
+
+        val smallFront = TranslatedBubbleBlock(
+            id = 1,
+            left = 0.52f,
+            top = 0.12f,
+            right = 0.68f,
+            bottom = 0.22f,
+            balloonLeft = 0.50f,
+            balloonTop = 0.10f,
+            balloonRight = 0.70f,
+            balloonBottom = 0.24f,
+            originalText = "えっ",
+            translatedText = "어?",
+        )
+        val bigBack = TranslatedBubbleBlock(
+            id = 2,
+            left = 0.20f,
+            top = 0.16f,
+            right = 0.58f,
+            bottom = 0.42f,
+            balloonLeft = 0.15f,
+            balloonTop = 0.10f,
+            balloonRight = 0.65f,
+            balloonBottom = 0.48f,
+            originalText = "本当に大丈夫？",
+            translatedText = "정말 괜찮아?",
+        )
+
+        val layouts = resolveBubbleOverlayLayouts(
+            blocks = listOf(smallFront, bigBack),
+            imageRect = imageRect,
+            minBoxW = 44f,
+            minBoxH = 26f,
+            overlapGapPx = 4f,
+        )
+
+        assertEquals(2, layouts.size)
+        assertEquals(2, layouts[0].block.id)
+        assertEquals(1, layouts[1].block.id)
+        assertFalse(rectsIntersect(layouts[0].textRect, layouts[1].fillRect))
+        assertFalse(rectsIntersect(layouts[0].textRect, layouts[1].textRect))
+        assertTrue(layouts[0].textRect.width >= 44f && layouts[0].textRect.height >= 26f)
+        assertTrue(layouts[1].drawBorder)
+
+        val twinA = TranslatedBubbleBlock(
+            id = 1,
+            left = 0.30f,
+            top = 0.50f,
+            right = 0.52f,
+            bottom = 0.62f,
+            originalText = "A",
+            translatedText = "첫 번째 말풍선",
+        )
+        val twinB = TranslatedBubbleBlock(
+            id = 2,
+            left = 0.34f,
+            top = 0.52f,
+            right = 0.56f,
+            bottom = 0.64f,
+            originalText = "B",
+            translatedText = "두 번째 말풍선",
+        )
+
+        val twinLayouts = resolveBubbleOverlayLayouts(
+            blocks = listOf(twinA, twinB),
+            imageRect = imageRect,
+            minBoxW = 44f,
+            minBoxH = 26f,
+            overlapGapPx = 4f,
+        )
+
+        assertEquals(2, twinLayouts.size)
+        assertFalse(rectsIntersect(twinLayouts[0].textRect, twinLayouts[1].fillRect))
+        assertFalse(rectsIntersect(twinLayouts[0].textRect, twinLayouts[1].textRect))
+        assertTrue(twinLayouts[0].drawBorder && twinLayouts[1].drawBorder)
     }
 }

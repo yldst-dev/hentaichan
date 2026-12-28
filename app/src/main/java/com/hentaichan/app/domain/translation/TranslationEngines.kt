@@ -45,3 +45,29 @@ interface LocalLlmEngine {
 
     fun release()
 }
+
+interface VisionBubbleTranslator {
+    suspend fun translateBubbleSheet(
+        gatewayUrl: String,
+        apiKey: String,
+        model: String,
+        wireApi: CodexWireApi,
+        systemPrompt: String,
+        userPrompt: String,
+        sheetJpegBytes: ByteArray,
+        onPartialText: (String) -> Unit = {},
+    ): LlmTranslationOutput
+
+    suspend fun testConnection(
+        gatewayUrl: String,
+        apiKey: String,
+        model: String,
+        wireApi: CodexWireApi,
+    ): Result<String>
+
+    suspend fun fetchAvailableModels(
+        gatewayUrl: String,
+        apiKey: String,
+        requireVision: Boolean = false,
+    ): Result<List<CodexModelOption>>
+}

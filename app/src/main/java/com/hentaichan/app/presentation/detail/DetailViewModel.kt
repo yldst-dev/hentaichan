@@ -193,7 +193,7 @@ class DetailViewModel @Inject constructor(
     fun onIntent(intent: DetailIntent) {
         val currentId = activeGalleryId.value
         when (intent) {
-            DetailIntent.Retry -> if (currentId > 0L) loadDetail(currentId)
+            DetailIntent.Retry -> if (currentId != 0L) loadDetail(currentId)
             is DetailIntent.OpenTagMenu -> _uiState.update { it.copy(selectedTagForMenu = intent.tag) }
             DetailIntent.DismissTagMenu -> _uiState.update { it.copy(selectedTagForMenu = null) }
             is DetailIntent.SearchOnlyTag -> {
@@ -246,7 +246,7 @@ class DetailViewModel @Inject constructor(
             DetailIntent.CloseBookmarkSheet -> _uiState.update { it.copy(isBookmarkSheetOpen = false) }
             is DetailIntent.ToggleFolderBookmark -> {
                 val detail = _uiState.value.detail ?: return
-                val thumbUrl = detail.gallery.coverThumbnailUrl(_uiState.value.thumbServerUrl)
+                val thumbUrl = resolveBookmarkThumbUrl(detail)
                 viewModelScope.launch {
                     libraryRepository.toggleGalleryBookmark(intent.folderId, detail.gallery, thumbUrl)
                 }
@@ -255,7 +255,7 @@ class DetailViewModel @Inject constructor(
                 val detail = _uiState.value.detail ?: return
                 val trimmed = intent.name.trim()
                 if (trimmed.isEmpty()) return
-                val thumbUrl = detail.gallery.coverThumbnailUrl(_uiState.value.thumbServerUrl)
+                val thumbUrl = resolveBookmarkThumbUrl(detail)
                 viewModelScope.launch {
                     val folderId = libraryRepository.createFolder(trimmed)
                     libraryRepository.toggleGalleryBookmark(folderId, detail.gallery, thumbUrl)
@@ -277,7 +277,7 @@ class DetailViewModel @Inject constructor(
             }
             DetailIntent.ToggleDownload -> handleDownloadToggle(currentId)
             DetailIntent.DeleteDownload -> {
-                if (currentId <= 0L) return
+                if (currentId == 0L) return
                 val status = _uiState.value.offlineSummary?.status
                 val activeIds = if (status == DownloadStatus.DOWNLOADING || status == DownloadStatus.QUEUED) {
                     setOf(currentId)
@@ -317,6 +317,12 @@ class DetailViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun resolveBookmarkThumbUrl(detail: GalleryDetail): String {
+        val gallery = detail.gallery
+        return gallery.originalThumbUrl.takeIf { it.startsWith("file://") }
+            ?: gallery.coverThumbnailUrl(_uiState.value.thumbServerUrl)
     }
 
     private fun formatTagDisplay(tag: GalleryTag): String {

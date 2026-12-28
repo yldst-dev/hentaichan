@@ -1,7 +1,16 @@
 package com.hentaichan.app.presentation.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
@@ -30,6 +41,7 @@ import androidx.compose.material.icons.rounded.FilterAltOff
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,12 +70,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,9 +86,15 @@ import com.hentaichan.app.domain.model.DohProvider
 import com.hentaichan.app.domain.model.MasterFilterPreset
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.CodexGatewaySource
+import com.hentaichan.app.domain.translation.CodexLoginState
+import com.hentaichan.app.domain.translation.CodexWireApi
+import com.hentaichan.app.domain.translation.EmbeddedGatewayState
 import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.TranslationBackendMode
+import com.hentaichan.app.presentation.common.CodexModelDropdown
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
@@ -85,6 +107,19 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private const val SETTINGS_SLIDE_DURATION_MS = 280
+
+private enum class SettingsCategory(
+    val title: String,
+    val icon: ImageVector,
+) {
+    TRANSLATION("만화 번역", Icons.Rounded.AutoAwesome),
+    VIEWER_AND_FILTER("뷰어 및 필터", Icons.AutoMirrored.Rounded.MenuBook),
+    NETWORK("네트워크 및 우회", Icons.Rounded.Dns),
+    PRIVACY("프라이버시 및 보안", Icons.Rounded.Shield),
+    DATA_AND_APP("데이터 및 앱 정보", Icons.Rounded.Backup),
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -95,6 +130,15 @@ fun SettingsScreen(
     val haptics = LocalAppHaptics.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showPinDialog by remember { mutableStateOf(false) }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = selectedCategoryName?.let { name ->
+        SettingsCategory.entries.firstOrNull { it.name == name }
+    }
+
+    BackHandler(enabled = selectedCategory != null) {
+        haptics.tick()
+        selectedCategoryName = null
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -117,6 +161,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onIntent(SettingsIntent.ImportCustomModelUri(uri))
+        }
+    }
+
+    val codexAuthJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(SettingsIntent.ImportCodexAuthJsonUri(uri))
         }
     }
 
@@ -170,640 +222,127 @@ fun SettingsScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
+            AnimatedContent(
+                targetState = selectedCategory,
+                transitionSpec = {
+                    val enteringSubScreen = targetState != null
+                    val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                        durationMillis = SETTINGS_SLIDE_DURATION_MS,
+                        easing = FastOutSlowInEasing,
+                    )
+                    val fadeSpec = tween<Float>(
+                        durationMillis = SETTINGS_SLIDE_DURATION_MS,
+                        easing = FastOutSlowInEasing,
+                    )
+                    if (enteringSubScreen) {
+                        val enter = slideInHorizontally(animationSpec = spec) { fullWidth -> fullWidth } +
+                            fadeIn(animationSpec = fadeSpec, initialAlpha = 0.92f)
+                        val exit = slideOutHorizontally(animationSpec = spec) { fullWidth -> -fullWidth / 4 } +
+                            fadeOut(animationSpec = fadeSpec, targetAlpha = 0.85f)
+                        (enter togetherWith exit).apply { targetContentZIndex = 1f }
+                    } else {
+                        val enter = slideInHorizontally(animationSpec = spec) { fullWidth -> -fullWidth / 4 } +
+                            fadeIn(animationSpec = fadeSpec, initialAlpha = 0.85f)
+                        val exit = slideOutHorizontally(animationSpec = spec) { fullWidth -> fullWidth }
+                        (enter togetherWith exit).apply { targetContentZIndex = 0f }
+                    }
+                },
+                label = "settingsCategoryTransition",
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-            Text("설정", style = MaterialTheme.typography.headlineMedium)
-
-            SettingsSectionCard(title = "네트워크 및 SNI 검열 우회", icon = Icons.Rounded.Dns) {
-                Text("DoH (DNS over HTTPS)", style = MaterialTheme.typography.labelLarge)
-                ExpressiveConnectedToggleGroup(
-                    options = DohProvider.entries,
-                    selected = uiState.bypassConfig.dohProvider,
-                    labelProvider = { provider ->
-                        when (provider) {
-                            DohProvider.CLOUDFLARE -> "Cloudflare"
-                            DohProvider.GOOGLE -> "Google"
-                            DohProvider.SYSTEM -> "시스템"
-                        }
-                    },
-                    onSelect = { viewModel.onIntent(SettingsIntent.SelectDohProvider(it)) },
-                )
-
-                SettingsSwitchRow(
-                    title = "TLS SNI 패킷 분할 우회",
-                    subtitle = "ClientHello 핸드셰이크의 SNI를 분할 전송해 HTTPS 차단을 우회합니다.",
-                    checked = uiState.bypassConfig.sniFragmentationEnabled,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleSniFragmentation(it)) },
-                )
-
-                if (uiState.bypassConfig.sniFragmentationEnabled) {
-                    val fragSliderState = rememberSliderState(
-                        uiState.bypassConfig.sniFragmentSizeBytes.toFloat(),
-                        0,
-                        16f..128f,
-                    )
-                    LaunchedEffect(uiState.bypassConfig.sniFragmentSizeBytes) {
-                        val target = uiState.bypassConfig.sniFragmentSizeBytes.toFloat()
-                        if (fragSliderState.value != target) fragSliderState.value = target
-                    }
-                    Column {
-                        Text(
-                            text = "기본 분할 크기: ${uiState.bypassConfig.sniFragmentSizeBytes} bytes",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Slider(
-                            state = fragSliderState,
-                            onValueChange = {
-                                val nextBytes = it.roundToInt()
-                                if (nextBytes != uiState.bypassConfig.sniFragmentSizeBytes) {
-                                    haptics.segmentTick()
-                                }
-                                fragSliderState.value = it
-                                viewModel.onIntent(SettingsIntent.SetSniFragmentSize(nextBytes))
-                            },
-                        )
-                    }
-                }
-
-                Text("사용자 지정 프록시", style = MaterialTheme.typography.labelLarge)
-                ExpressiveConnectedToggleGroup(
-                    options = ProxyMode.entries,
-                    selected = uiState.bypassConfig.proxyMode,
-                    labelProvider = { mode ->
-                        when (mode) {
-                            ProxyMode.NONE -> "사용 안 함"
-                            ProxyMode.HTTP -> "HTTP"
-                            ProxyMode.SOCKS5 -> "SOCKS5"
-                        }
-                    },
-                    onSelect = { viewModel.onIntent(SettingsIntent.SelectProxyMode(it)) },
-                )
-
-                if (uiState.bypassConfig.proxyMode != ProxyMode.NONE) {
-                    var proxyHost by remember(uiState.bypassConfig.proxyHost) {
-                        mutableStateOf(uiState.bypassConfig.proxyHost)
-                    }
-                    var proxyPort by remember(uiState.bypassConfig.proxyPort) {
-                        mutableStateOf(
-                            uiState.bypassConfig.proxyPort.takeIf { it > 0 }?.toString().orEmpty(),
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = proxyHost,
-                            onValueChange = { proxyHost = it },
-                            label = { Text("호스트") },
-                            singleLine = true,
-                            modifier = Modifier.weight(2f),
-                        )
-                        OutlinedTextField(
-                            value = proxyPort,
-                            onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
-                            label = { Text("포트") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.confirm()
-                            val port = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 0
-                            viewModel.onIntent(SettingsIntent.UpdateProxyEndpoint(proxyHost, port))
+                    .clipToBounds(),
+            ) { activeCategory ->
+                if (activeCategory == null) {
+                    SettingsCategoryHub(
+                        uiState = uiState,
+                        onSelectCategory = { category ->
+                            haptics.click()
+                            selectedCategoryName = category.name
                         },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                    ) {
-                        Text("프록시 적용")
-                    }
-                }
-
-                val concurrentSliderState = rememberSliderState(
-                    uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f),
-                    13,
-                    2f..16f,
-                )
-                LaunchedEffect(uiState.bypassConfig.maxConcurrentImageDownloads) {
-                    val target = uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f)
-                    if (concurrentSliderState.value != target) concurrentSliderState.value = target
-                }
-                Column {
-                    Text(
-                        text = "이미지 동시 다운로드 수: ${uiState.bypassConfig.maxConcurrentImageDownloads}",
-                        style = MaterialTheme.typography.labelMedium,
                     )
-                    Slider(
-                        state = concurrentSliderState,
-                        onValueChange = {
-                            val nextCount = it.roundToInt()
-                            if (nextCount != uiState.bypassConfig.maxConcurrentImageDownloads) {
-                                haptics.segmentTick()
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    selectedCategoryName = null
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "설정 목록으로 돌아가기",
+                                )
                             }
-                            concurrentSliderState.value = it
-                            viewModel.onIntent(SettingsIntent.SetMaxConcurrentImages(nextCount))
-                        },
-                    )
-                }
-            }
-
-            SettingsSectionCard(title = "로컬 태그 사전 (Room FTS4)", icon = Icons.Rounded.Translate) {
-                Text(
-                    text = "색인된 태그: %,d건".format(uiState.tagDictionaryCount),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                FilledTonalButton(
-                    onClick = {
-                        haptics.confirm()
-                        viewModel.onIntent(SettingsIntent.SyncTagDictionary)
-                    },
-                    enabled = !uiState.isSyncingTags,
-                    shape = ExpressiveShapeTokens.Pill,
-                    elevation = ShadowlessDefaults.buttonElevation(),
-                ) {
-                    Text(if (uiState.isSyncingTags) "동기화 중..." else "원격 태그 사전 갱신 (/js/data.js)")
-                }
-            }
-
-            SettingsSectionCard(title = "로컬 만화 번역 (NPU · GPU 가속)", icon = Icons.Rounded.AutoAwesome) {
-                Text(
-                    text = "RT-DETR NNAPI + CharSpot OCR + LiteRT-LM(NPU → GPU → YNNPACK) 스트리밍 가속으로 기기 내에서 빠르게 번역합니다.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                uiState.deviceAcceleratorInfo?.let { info ->
-                    Surface(
-                        shape = ExpressiveShapeTokens.Pill,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = "${info.socFamily.displayLabel} · ${info.recommendedLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-
-                Text("번역 모델 프로파일", style = MaterialTheme.typography.labelLarge)
-                ExpressiveConnectedToggleGroup(
-                    options = LocalModelProfile.entries,
-                    selected = uiState.translationSettings.selectedProfile,
-                    labelProvider = { it.displayName },
-                    onSelect = { viewModel.onIntent(SettingsIntent.SelectTranslationProfile(it)) },
-                )
-
-                Text(
-                    text = uiState.translationSettings.selectedProfile.description,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Text("하드웨어 가속 엔진", style = MaterialTheme.typography.labelLarge)
-                ExpressiveConnectedToggleGroup(
-                    options = HardwareAccelerationMode.entries,
-                    selected = uiState.translationSettings.accelerationMode,
-                    labelProvider = { it.shortLabel },
-                    onSelect = { viewModel.onIntent(SettingsIntent.SelectTranslationAcceleration(it)) },
-                )
-
-                when (val status = uiState.translationInstallStatus) {
-                    is ModelInstallStatus.Ready -> {
-                        val modelLabel = if (status.profile == LocalModelProfile.CUSTOM_LOCAL && status.customModelName.isNotBlank()) {
-                            "${status.customModelName} (${formatByteSize(status.installedBytes)})"
-                        } else {
-                            "${status.profile.displayName} 준비 완료 · ${formatByteSize(status.installedBytes)}"
-                        }
-                        Surface(
-                            shape = ExpressiveShapeTokens.Pill,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
                             Text(
-                                text = modelLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                text = activeCategory.title,
+                                style = MaterialTheme.typography.headlineSmall,
                             )
                         }
-                    }
-                    is ModelInstallStatus.Downloading -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "${status.currentLabel} · ${(status.progress * 100f).toInt()}% (${formatByteSize(status.downloadedBytes)} / ${formatByteSize(status.totalBytes)})",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            LinearProgressIndicator(
-                                progress = { status.progress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    is ModelInstallStatus.NotInstalled -> {
-                        val msg = if (status.missingCustomModel && status.missingBytes == 0L) {
-                            "탐지·OCR 준비 완료 — 아래에서 .litertlm 또는 .gguf 파일을 선택해 주세요."
-                        } else {
-                            "미설치 · 다운로드 필요 용량 ${formatByteSize(status.missingBytes)}"
-                        }
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    is ModelInstallStatus.Error -> {
-                        Text(
-                            text = status.message,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (uiState.translationInstallStatus is ModelInstallStatus.Downloading) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.tick()
-                                viewModel.onIntent(SettingsIntent.CancelTranslationModelDownload)
-                            },
-                            shape = ExpressiveShapeTokens.Pill,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("다운로드 취소")
-                        }
-                    } else if (uiState.translationInstallStatus !is ModelInstallStatus.Ready) {
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                viewModel.onIntent(SettingsIntent.StartTranslationModelDownload)
-                            },
-                            shape = ExpressiveShapeTokens.Pill,
-                            elevation = ShadowlessDefaults.buttonElevation(),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("모델 다운로드")
-                        }
-                    }
-                    if (uiState.translationSettings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.click()
-                                modelImportLauncher.launch(arrayOf("*/*"))
-                            },
-                            enabled = !uiState.isImportingCustomModel,
-                            shape = ExpressiveShapeTokens.Pill,
-                            elevation = ShadowlessDefaults.buttonElevation(),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (uiState.isImportingCustomModel) "복사 중..." else "모델 불러오기")
-                        }
-                    }
-                    if (uiState.translationInstallStatus is ModelInstallStatus.Ready) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.reject()
-                                viewModel.onIntent(SettingsIntent.DeleteTranslationModels)
-                            },
-                            shape = ExpressiveShapeTokens.Pill,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("모델 삭제", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-
-                SettingsSwitchRow(
-                    title = "다음 1~2페이지 백그라운드 선번역",
-                    subtitle = "현재 페이지를 읽는 동안 다음 페이지를 미리 번역해 대기 시간을 줄입니다.",
-                    checked = uiState.translationSettings.autoPrefetchNextPages,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleTranslationPrefetch(it)) },
-                )
-
-                val threadSliderState = rememberSliderState(
-                    uiState.translationSettings.threadCount.toFloat(),
-                    3,
-                    2f..6f,
-                )
-                LaunchedEffect(uiState.translationSettings.threadCount) {
-                    val target = uiState.translationSettings.threadCount.toFloat()
-                    if (threadSliderState.value != target) threadSliderState.value = target
-                }
-                Column {
-                    Text(
-                        text = "CPU 추론 스레드 수: ${uiState.translationSettings.threadCount}",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Slider(
-                        state = threadSliderState,
-                        onValueChange = {
-                            val next = it.roundToInt()
-                            if (next != uiState.translationSettings.threadCount) haptics.segmentTick()
-                            threadSliderState.value = it
-                            viewModel.onIntent(SettingsIntent.SetTranslationThreads(next))
-                        },
-                    )
-                }
-
-                val confSliderState = rememberSliderState(
-                    uiState.translationSettings.confidenceThreshold,
-                    8,
-                    0.15f..0.60f,
-                )
-                LaunchedEffect(uiState.translationSettings.confidenceThreshold) {
-                    val target = uiState.translationSettings.confidenceThreshold
-                    if (kotlin.math.abs(confSliderState.value - target) > 0.005f) {
-                        confSliderState.value = target
-                    }
-                }
-                Column {
-                    Text(
-                        text = "말풍선 탐지 임계값: ${String.format(Locale.US, "%.2f", uiState.translationSettings.confidenceThreshold)}",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Slider(
-                        state = confSliderState,
-                        onValueChange = {
-                            val rounded = (it * 20f).roundToInt() / 20f
-                            if (kotlin.math.abs(rounded - uiState.translationSettings.confidenceThreshold) > 0.005f) {
-                                haptics.segmentTick()
+                        when (activeCategory) {
+                            SettingsCategory.TRANSLATION -> {
+                                TranslationCategoryContent(
+                                    uiState = uiState,
+                                    onIntent = viewModel::onIntent,
+                                    onImportCodexAuthJson = {
+                                        codexAuthJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                                    },
+                                    onImportCustomModel = {
+                                        modelImportLauncher.launch(arrayOf("*/*"))
+                                    },
+                                )
                             }
-                            confSliderState.value = it
-                            viewModel.onIntent(SettingsIntent.SetTranslationConfidence(rounded))
-                        },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "번역 캐시: %,d페이지 저장됨".format(uiState.translationCachedPages),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(
-                        onClick = {
-                            haptics.tick()
-                            viewModel.onIntent(SettingsIntent.ClearTranslationCache)
-                        },
-                        enabled = uiState.translationCachedPages > 0,
-                    ) {
-                        Text("캐시 비우기")
-                    }
-                }
-            }
-
-            SettingsSectionCard(title = "햅틱 피드백", icon = Icons.Rounded.Vibration) {
-                SettingsSwitchRow(
-                    title = "고급 햅틱 피드백",
-                    subtitle = "슬라이더 눈금, 스위치 전환, 페이지 넘김, 길게 누르기 시 미세 진동을 제공합니다.",
-                    checked = uiState.hapticsEnabled,
-                    onCheckedChange = { enabled ->
-                        if (enabled) haptics.previewToggleOn()
-                        viewModel.onIntent(SettingsIntent.ToggleHaptics(enabled))
-                    },
-                    playSwitchHaptic = false,
-                )
-            }
-
-            SettingsSectionCard(title = "마스터 필터 (장르 일괄 차단)", icon = Icons.Rounded.FilterAltOff) {
-                val allMasterEnabled = uiState.enabledMasterFilters.size == MasterFilterPreset.entries.size
-                val blockedTagCount = remember(uiState.enabledMasterFilters) {
-                    MasterFilterPreset.collectBlockedTags(uiState.enabledMasterFilters).size
-                }
-                SettingsSwitchRow(
-                    title = "전체 마스터 필터 일괄 차단",
-                    subtitle = if (blockedTagCount > 0) {
-                        "현재 ${uiState.enabledMasterFilters.size}개 그룹 (총 ${blockedTagCount}개 태그)을 탐색 목록에서 숨기는 중입니다."
-                    } else {
-                        "게이물, 스캇물, 네토라레, 고어 등 원치 않는 장르를 한 번에 숨깁니다."
-                    },
-                    checked = allMasterEnabled,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.SetAllMasterFilters(it)) },
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    MasterFilterPreset.entries.forEach { preset ->
-                        val active = preset in uiState.enabledMasterFilters
-                        FilterChip(
-                            selected = active,
-                            onClick = {
-                                haptics.toggle(!active)
-                                viewModel.onIntent(SettingsIntent.ToggleMasterFilter(preset))
-                            },
-                            label = { Text(preset.label) },
-                            shape = ExpressiveShapeTokens.Pill,
-                        )
-                    }
-                }
-            }
-
-            SettingsSectionCard(title = "뷰어 기본 설정", icon = Icons.AutoMirrored.Rounded.MenuBook) {
-                Text("기본 읽기 모드", style = MaterialTheme.typography.labelLarge)
-                ExpressiveConnectedToggleGroup(
-                    options = ReadMode.entries,
-                    selected = uiState.readerSettings.defaultReadMode,
-                    labelProvider = { it.shortKoreanLabel() },
-                    onSelect = { viewModel.onIntent(SettingsIntent.SelectDefaultReadMode(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "볼륨 키로 페이지 넘기기",
-                    subtitle = "뷰어에서 볼륨 상/하 버튼으로 이전·다음 페이지 이동",
-                    checked = uiState.readerSettings.volumeKeyNavigation,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleVolumeKeyNav(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "좌/우 탭 영역 반전",
-                    subtitle = "화면 좌·우 터치 이동 방향을 반대로 전환",
-                    checked = uiState.readerSettings.invertTapZones,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleInvertTapZones(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "여백 자동 자르기",
-                    subtitle = "단색 상하좌우 여백을 자동으로 제거해 화면을 넓게 표시",
-                    checked = uiState.readerSettings.autoCropMargins,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleAutoCrop(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "열람 중 화면 켜짐 유지",
-                    subtitle = "뷰어 화면에서 자동 절전을 방지",
-                    checked = uiState.readerSettings.keepScreenOn,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleKeepScreenOn(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "폴더블 펼침 시 자동 양면 보기",
-                    subtitle = "가로 펼침 또는 북 모드에서 자동으로 2페이지를 모아봅니다. 뷰어에서 직접 모드를 고르면 회전해도 유지됩니다.",
-                    checked = uiState.readerSettings.autoDoublePageOnUnfold,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleAutoDoublePageOnUnfold(it)) },
-                )
-            }
-
-            SettingsSectionCard(title = "프라이버시 및 보안", icon = Icons.Rounded.Shield) {
-                SettingsSwitchRow(
-                    title = "최근 앱 화면 가리기 (FLAG_SECURE)",
-                    subtitle = "앱 전환기 미리보기 및 화면 캡처를 차단합니다.",
-                    checked = uiState.privacySettings.flagSecureEnabled,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleFlagSecure(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "시크릿 모드",
-                    subtitle = "활성화 시 읽기 기록과 검색 기록을 DB에 남기지 않습니다.",
-                    checked = uiState.privacySettings.incognitoMode,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleIncognito(it)) },
-                )
-                SettingsSwitchRow(
-                    title = "생체 인증 앱 잠금 (지문·안면)",
-                    subtitle = "앱 실행 또는 복귀 시 생체 인증으로 잠금을 해제합니다.",
-                    checked = uiState.privacySettings.biometricLockEnabled,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleBiometricLock(it)) },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.click()
-                            showPinDialog = true
-                        },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                    ) {
-                        Text(if (uiState.privacySettings.hasPinConfigured) "PIN 변경" else "PIN 설정")
-                    }
-                    if (uiState.privacySettings.hasPinConfigured) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.reject()
-                                viewModel.onIntent(SettingsIntent.ClearPin)
-                            },
-                            shape = ExpressiveShapeTokens.Pill,
-                        ) {
-                            Text("PIN 해제", color = MaterialTheme.colorScheme.error)
+                            SettingsCategory.VIEWER_AND_FILTER -> {
+                                ViewerAndFilterCategoryContent(
+                                    uiState = uiState,
+                                    onIntent = viewModel::onIntent,
+                                )
+                            }
+                            SettingsCategory.NETWORK -> {
+                                NetworkCategoryContent(
+                                    uiState = uiState,
+                                    onIntent = viewModel::onIntent,
+                                )
+                            }
+                            SettingsCategory.PRIVACY -> {
+                                PrivacyCategoryContent(
+                                    uiState = uiState,
+                                    onIntent = viewModel::onIntent,
+                                    onOpenPinDialog = { showPinDialog = true },
+                                )
+                            }
+                            SettingsCategory.DATA_AND_APP -> {
+                                DataAndAppCategoryContent(
+                                    uiState = uiState,
+                                    onIntent = viewModel::onIntent,
+                                    onExportBackup = { exportLauncher.launch("hentaichan_backup.json") },
+                                    onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                                    onImportExternalBookmarks = { externalBookmarkLauncher.launch(arrayOf("*/*")) },
+                                    onImportExternalFolder = { externalFolderLauncher.launch(null) },
+                                    onImportExternalArchives = {
+                                        externalArchiveLauncher.launch(
+                                            arrayOf("application/zip", "application/vnd.comicbook+zip", "*/*"),
+                                        )
+                                    },
+                                )
+                            }
                         }
+
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
-            }
-
-            SettingsSectionCard(title = "데이터 백업 · 복원 및 외부 가져오기", icon = Icons.Rounded.Backup) {
-                Text(
-                    text = "JSON 백업/복원과 더불어 Mihon·Tachiyomi(.tachibk), Violet·EhViewer(.db/.json), 다운로드 폴더 및 CBZ/ZIP 만화를 가져올 수 있습니다.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { exportLauncher.launch("hentaichan_backup.json") },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("백업 내보내기")
-                    }
-                    OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                        shape = ExpressiveShapeTokens.Pill,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("백업 복원")
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.click()
-                            externalBookmarkLauncher.launch(arrayOf("*/*"))
-                        },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("다른 앱 북마크")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.click()
-                            externalFolderLauncher.launch(null)
-                        },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("만화 폴더")
-                    }
-                }
-                OutlinedButton(
-                    onClick = {
-                        haptics.click()
-                        externalArchiveLauncher.launch(
-                            arrayOf("application/zip", "application/vnd.comicbook+zip", "*/*"),
-                        )
-                    },
-                    shape = ExpressiveShapeTokens.Pill,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("압축 파일(.cbz · .zip) 가져오기")
-                }
-            }
-
-            SettingsSectionCard(title = "앱 업데이트", icon = Icons.Rounded.SystemUpdate) {
-                val lastCheckedText = remember(uiState.updateSettings.lastCheckedAtMillis) {
-                    val millis = uiState.updateSettings.lastCheckedAtMillis
-                    if (millis <= 0L) {
-                        "아직 확인하지 않음"
-                    } else {
-                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
-                    }
-                }
-
-                Text(
-                    text = "현재 버전: v${uiState.currentVersionName} (${uiState.currentVersionCode})",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "마지막 확인: $lastCheckedText",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                uiState.updateStatusMessage?.let { status ->
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                SettingsSwitchRow(
-                    title = "앱 실행 시 자동 업데이트 확인",
-                    subtitle = "12시간 주기로 GitHub 릴리스의 새 버전을 확인하고 자동 설치를 안내합니다.",
-                    checked = uiState.updateSettings.autoCheckEnabled,
-                    onCheckedChange = { viewModel.onIntent(SettingsIntent.ToggleAutoUpdateCheck(it)) },
-                )
-
-                Button(
-                    onClick = {
-                        haptics.click()
-                        viewModel.onIntent(SettingsIntent.CheckForUpdateNow)
-                    },
-                    enabled = !uiState.isCheckingUpdate,
-                    shape = ExpressiveShapeTokens.Pill,
-                    elevation = ShadowlessDefaults.buttonElevation(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (uiState.isCheckingUpdate) "확인 중..." else "지금 업데이트 확인")
-                }
-            }
-
-            Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -816,6 +355,1200 @@ fun SettingsScreen(
                 showPinDialog = false
             },
         )
+    }
+}
+
+@Composable
+private fun SettingsCategoryHub(
+    uiState: SettingsUiState,
+    onSelectCategory: (SettingsCategory) -> Unit,
+) {
+    val translationSummary = remember(uiState.translationSettings) {
+        val ts = uiState.translationSettings
+        if (ts.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+            val provider = ts.codexGatewaySource.shortLabel
+            val model = ts.activeVisionModel.substringAfterLast('/')
+            "$provider · $model"
+        } else {
+            "로컬 온디바이스 · ${ts.selectedProfile.displayName}"
+        }
+    }
+
+    val viewerSummary = remember(uiState.readerSettings, uiState.hapticsEnabled, uiState.enabledMasterFilters) {
+        val parts = mutableListOf(uiState.readerSettings.defaultReadMode.shortKoreanLabel())
+        if (uiState.hapticsEnabled) parts.add("햅틱 켜짐")
+        if (uiState.enabledMasterFilters.isNotEmpty()) {
+            parts.add("필터 ${uiState.enabledMasterFilters.size}개 차단")
+        } else {
+            parts.add("필터 해제")
+        }
+        parts.joinToString(" · ")
+    }
+
+    val networkSummary = remember(uiState.bypassConfig) {
+        val doh = when (uiState.bypassConfig.dohProvider) {
+            DohProvider.CLOUDFLARE -> "Cloudflare DoH"
+            DohProvider.GOOGLE -> "Google DoH"
+            DohProvider.SYSTEM -> "시스템 DNS"
+        }
+        val sni = if (uiState.bypassConfig.sniFragmentationEnabled) "SNI 분할 켜짐" else "SNI 분할 꺼짐"
+        val proxy = if (uiState.bypassConfig.proxyMode != ProxyMode.NONE) {
+            " · ${uiState.bypassConfig.proxyMode.name}"
+        } else {
+            ""
+        }
+        "$doh · $sni$proxy"
+    }
+
+    val privacySummary = remember(uiState.privacySettings) {
+        val p = uiState.privacySettings
+        val parts = mutableListOf<String>()
+        parts.add(if (p.flagSecureEnabled) "화면 가리기 켜짐" else "화면 가리기 꺼짐")
+        if (p.incognitoMode) parts.add("시크릿 모드")
+        if (p.hasPinConfigured || p.biometricLockEnabled) parts.add("앱 잠금 사용")
+        parts.joinToString(" · ")
+    }
+
+    val dataSummary = remember(uiState.tagDictionaryCount, uiState.currentVersionName) {
+        "백업 및 가져오기 · 태그 %,d건 · v%s".format(uiState.tagDictionaryCount, uiState.currentVersionName)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("설정", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(2.dp))
+
+        SettingsCategoryRowCard(
+            category = SettingsCategory.TRANSLATION,
+            summary = translationSummary,
+            onClick = { onSelectCategory(SettingsCategory.TRANSLATION) },
+        )
+        SettingsCategoryRowCard(
+            category = SettingsCategory.VIEWER_AND_FILTER,
+            summary = viewerSummary,
+            onClick = { onSelectCategory(SettingsCategory.VIEWER_AND_FILTER) },
+        )
+        SettingsCategoryRowCard(
+            category = SettingsCategory.NETWORK,
+            summary = networkSummary,
+            onClick = { onSelectCategory(SettingsCategory.NETWORK) },
+        )
+        SettingsCategoryRowCard(
+            category = SettingsCategory.PRIVACY,
+            summary = privacySummary,
+            onClick = { onSelectCategory(SettingsCategory.PRIVACY) },
+        )
+        SettingsCategoryRowCard(
+            category = SettingsCategory.DATA_AND_APP,
+            summary = dataSummary,
+            onClick = { onSelectCategory(SettingsCategory.DATA_AND_APP) },
+        )
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SettingsCategoryRowCard(
+    category: SettingsCategory,
+    summary: String,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        shape = ExpressiveShapeTokens.OrganicSquircle,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        elevation = ShadowlessDefaults.cardElevation(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = category.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = category.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TranslationCategoryContent(
+    uiState: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+    onImportCodexAuthJson: () -> Unit,
+    onImportCustomModel: () -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+    val isVisionApiMode = uiState.translationSettings.backendMode == TranslationBackendMode.CODEX_GATEWAY
+    val gatewaySource = uiState.translationSettings.codexGatewaySource
+
+    SettingsSectionCard(title = "번역 엔진 및 모델 프로바이더", icon = Icons.Rounded.AutoAwesome) {
+        Text("번역 방식", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = TranslationBackendMode.entries,
+            selected = uiState.translationSettings.backendMode,
+            labelProvider = { it.shortLabel },
+            onSelect = { onIntent(SettingsIntent.SelectTranslationBackendMode(it)) },
+        )
+
+        if (isVisionApiMode) {
+            Text(
+                text = "말풍선만 탐지(11MB)해 번호 매긴 크롭 시트로 비전 모델에 전송합니다. OCR과 로컬 LLM 없이 빠르고 저발열이며 원본 그림은 보내지 않습니다.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Text("모델 프로바이더", style = MaterialTheme.typography.labelLarge)
+            ExpressiveConnectedToggleGroup(
+                options = CodexGatewaySource.entries,
+                selected = gatewaySource,
+                labelProvider = { it.shortLabel },
+                onSelect = { onIntent(SettingsIntent.SelectCodexGatewaySource(it)) },
+            )
+
+            var codexUrl by remember(uiState.translationSettings.codexGatewayUrl) {
+                mutableStateOf(uiState.translationSettings.codexGatewayUrl)
+            }
+            var codexApiKey by remember(uiState.translationSettings.codexApiKey) {
+                mutableStateOf(uiState.translationSettings.codexApiKey)
+            }
+            var openRouterApiKey by remember(uiState.translationSettings.openRouterApiKey) {
+                mutableStateOf(uiState.translationSettings.openRouterApiKey)
+            }
+            var codexWireApi by remember(uiState.translationSettings.codexWireApi) {
+                mutableStateOf(uiState.translationSettings.codexWireApi)
+            }
+
+            when (gatewaySource) {
+                CodexGatewaySource.EMBEDDED -> {
+                    val gwState = uiState.embeddedGatewayState
+                    Surface(
+                        shape = ExpressiveShapeTokens.OrganicSquircle,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = when (gwState) {
+                                            is EmbeddedGatewayState.Running -> "내장 게이트웨이 실행 중"
+                                            is EmbeddedGatewayState.Failed -> "내장 게이트웨이 오류"
+                                            EmbeddedGatewayState.Stopped -> "내장 게이트웨이 대기 중"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (gwState is EmbeddedGatewayState.Running) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        text = when (gwState) {
+                                            is EmbeddedGatewayState.Running ->
+                                                "${gwState.baseUrl} · Codex v${uiState.codexClientVersion}"
+                                            is EmbeddedGatewayState.Failed -> gwState.message
+                                            EmbeddedGatewayState.Stopped ->
+                                                "앱 내부 127.0.0.1 루프백 · Codex v${uiState.codexClientVersion}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        onIntent(SettingsIntent.ToggleEmbeddedGatewayServer)
+                                    },
+                                ) {
+                                    Text(if (gwState is EmbeddedGatewayState.Running) "중지" else "시작")
+                                }
+                            }
+
+                            if (uiState.translationSettings.codexOAuthSignedIn) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Surface(
+                                        shape = ExpressiveShapeTokens.Pill,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                    ) {
+                                        Text(
+                                            text = uiState.translationSettings.codexOAuthEmail.ifBlank { "OpenAI Codex 인증됨" },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            haptics.reject()
+                                            onIntent(SettingsIntent.SignOutCodexOAuth)
+                                        },
+                                    ) {
+                                        Text("로그아웃", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            } else {
+                                when (val loginState = uiState.codexLoginState) {
+                                    CodexLoginState.WaitingForBrowser, CodexLoginState.ExchangingToken -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = if (loginState == CodexLoginState.WaitingForBrowser) {
+                                                    "브라우저에서 OpenAI 로그인 완료를 기다리는 중 (localhost:1455)..."
+                                                } else {
+                                                    "Codex 인증 토큰 발급 중..."
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            OutlinedButton(
+                                                onClick = {
+                                                    haptics.tick()
+                                                    onIntent(SettingsIntent.CancelCodexOAuthLogin)
+                                                },
+                                                shape = ExpressiveShapeTokens.Pill,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text("로그인 취소")
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        if (loginState is CodexLoginState.Error) {
+                                            Text(
+                                                text = loginState.message,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    haptics.confirm()
+                                                    onIntent(SettingsIntent.StartCodexOAuthLogin)
+                                                },
+                                                shape = ExpressiveShapeTokens.Pill,
+                                                elevation = ShadowlessDefaults.buttonElevation(),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("OpenAI 로그인")
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    haptics.click()
+                                                    onImportCodexAuthJson()
+                                                },
+                                                shape = ExpressiveShapeTokens.Pill,
+                                                elevation = ShadowlessDefaults.buttonElevation(),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text("auth.json")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                CodexGatewaySource.OPENROUTER -> {
+                    OutlinedTextField(
+                        value = openRouterApiKey,
+                        onValueChange = { openRouterApiKey = it },
+                        label = { Text("OpenRouter API 키") },
+                        placeholder = { Text("sk-or-v1-...") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "API 키를 저장하면 OpenRouter에서 이미지 입력을 지원하는 비전 모델 목록만 자동으로 불러옵니다.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                CodexGatewaySource.EXTERNAL -> {
+                    OutlinedTextField(
+                        value = codexUrl,
+                        onValueChange = { codexUrl = it },
+                        label = { Text("외부 게이트웨이 주소") },
+                        placeholder = { Text("http://192.168.0.10:8317/v1") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = codexApiKey,
+                        onValueChange = { codexApiKey = it },
+                        label = { Text("API 키 / 토큰 (선택)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            val canSelectModel = when (gatewaySource) {
+                CodexGatewaySource.EMBEDDED -> uiState.translationSettings.codexOAuthSignedIn
+                CodexGatewaySource.OPENROUTER -> uiState.translationSettings.openRouterApiKey.isNotBlank()
+                CodexGatewaySource.EXTERNAL ->
+                    codexUrl.trim().startsWith("http://") || codexUrl.trim().startsWith("https://")
+            }
+            CodexModelDropdown(
+                selectedModelId = uiState.translationSettings.activeVisionModel,
+                models = uiState.codexAvailableModels,
+                isEnabled = canSelectModel,
+                isLoading = uiState.isLoadingCodexModels,
+                placeholderText = when (gatewaySource) {
+                    CodexGatewaySource.EMBEDDED -> "OpenAI 로그인 후 모델 목록이 표시됩니다"
+                    CodexGatewaySource.OPENROUTER -> "OpenRouter API 키 저장 후 모델 목록이 표시됩니다"
+                    CodexGatewaySource.EXTERNAL -> "게이트웨이 저장 후 모델 목록을 불러옵니다"
+                },
+                errorMessage = uiState.codexModelsError,
+                onSelectModel = { selectedId ->
+                    onIntent(SettingsIntent.SelectCodexModel(selectedId))
+                },
+                onRefreshModels = {
+                    when (gatewaySource) {
+                        CodexGatewaySource.EMBEDDED -> onIntent(SettingsIntent.RefreshCodexModels())
+                        CodexGatewaySource.OPENROUTER -> onIntent(
+                            SettingsIntent.RefreshCodexModels(apiKeyOverride = openRouterApiKey),
+                        )
+                        CodexGatewaySource.EXTERNAL -> onIntent(
+                            SettingsIntent.RefreshCodexModels(
+                                gatewayUrlOverride = codexUrl,
+                                apiKeyOverride = codexApiKey,
+                            ),
+                        )
+                    }
+                },
+            )
+
+            if (gatewaySource == CodexGatewaySource.EXTERNAL) {
+                Text("게이트웨이 프로토콜", style = MaterialTheme.typography.labelLarge)
+                ExpressiveConnectedToggleGroup(
+                    options = CodexWireApi.entries,
+                    selected = codexWireApi,
+                    labelProvider = { it.shortLabel },
+                    onSelect = { codexWireApi = it },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (gatewaySource == CodexGatewaySource.OPENROUTER) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.confirm()
+                            onIntent(SettingsIntent.SaveOpenRouterApiKey(openRouterApiKey))
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("API 키 저장")
+                    }
+                } else if (gatewaySource == CodexGatewaySource.EXTERNAL) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.confirm()
+                            onIntent(
+                                SettingsIntent.SaveCodexGatewayConfig(
+                                    gatewayUrl = codexUrl,
+                                    apiKey = codexApiKey,
+                                    model = uiState.translationSettings.codexModel,
+                                    wireApi = codexWireApi,
+                                ),
+                            )
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                        elevation = ShadowlessDefaults.buttonElevation(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("게이트웨이 저장")
+                    }
+                }
+
+                val testEnabled = !uiState.isTestingCodexGateway && when (gatewaySource) {
+                    CodexGatewaySource.EMBEDDED -> uiState.translationSettings.codexOAuthSignedIn
+                    CodexGatewaySource.OPENROUTER -> openRouterApiKey.isNotBlank()
+                    CodexGatewaySource.EXTERNAL -> codexUrl.isNotBlank()
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptics.click()
+                        onIntent(
+                            SettingsIntent.TestCodexGatewayConnection(
+                                gatewaySource = gatewaySource,
+                                gatewayUrl = codexUrl,
+                                apiKey = if (gatewaySource == CodexGatewaySource.OPENROUTER) {
+                                    openRouterApiKey
+                                } else {
+                                    codexApiKey
+                                },
+                                model = uiState.translationSettings.activeVisionModel,
+                                wireApi = if (gatewaySource == CodexGatewaySource.OPENROUTER) {
+                                    CodexWireApi.CHAT_COMPLETIONS
+                                } else {
+                                    codexWireApi
+                                },
+                            ),
+                        )
+                    },
+                    enabled = testEnabled,
+                    shape = ExpressiveShapeTokens.Pill,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (uiState.isTestingCodexGateway) "테스트 중..." else "연결 테스트")
+                }
+            }
+
+            uiState.codexTestMessage?.let { testMsg ->
+                Text(
+                    text = testMsg,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (testMsg.startsWith("연결 성공")) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+            }
+        } else {
+            Text(
+                text = "RT-DETR NNAPI + CharSpot OCR + LiteRT-LM(NPU → GPU → YNNPACK) 스트리밍 가속으로 기기 내에서 빠르게 번역합니다.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            uiState.deviceAcceleratorInfo?.let { info ->
+                Surface(
+                    shape = ExpressiveShapeTokens.Pill,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = "${info.socFamily.displayLabel} · ${info.recommendedLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Text("번역 모델 프로파일", style = MaterialTheme.typography.labelLarge)
+            ExpressiveConnectedToggleGroup(
+                options = LocalModelProfile.entries,
+                selected = uiState.translationSettings.selectedProfile,
+                labelProvider = { it.displayName },
+                onSelect = { onIntent(SettingsIntent.SelectTranslationProfile(it)) },
+            )
+
+            Text(
+                text = uiState.translationSettings.selectedProfile.description,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Text("하드웨어 가속 엔진", style = MaterialTheme.typography.labelLarge)
+            ExpressiveConnectedToggleGroup(
+                options = HardwareAccelerationMode.entries,
+                selected = uiState.translationSettings.accelerationMode,
+                labelProvider = { it.shortLabel },
+                onSelect = { onIntent(SettingsIntent.SelectTranslationAcceleration(it)) },
+            )
+        }
+    }
+
+    SettingsSectionCard(title = "탐지기 설치 및 번역 동작", icon = Icons.Rounded.Tune) {
+        when (val status = uiState.translationInstallStatus) {
+            is ModelInstallStatus.Ready -> {
+                val modelLabel = when {
+                    isVisionApiMode -> "${gatewaySource.shortLabel} 준비 완료 · ${uiState.translationSettings.activeVisionModel}"
+                    status.profile == LocalModelProfile.CUSTOM_LOCAL && status.customModelName.isNotBlank() ->
+                        "${status.customModelName} (${formatByteSize(status.installedBytes)})"
+                    else -> "${status.profile.displayName} 준비 완료 · ${formatByteSize(status.installedBytes)}"
+                }
+                Surface(
+                    shape = ExpressiveShapeTokens.Pill,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            is ModelInstallStatus.Downloading -> {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${status.currentLabel} · ${(status.progress * 100f).toInt()}% (${formatByteSize(status.downloadedBytes)} / ${formatByteSize(status.totalBytes)})",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    LinearProgressIndicator(
+                        progress = { status.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            is ModelInstallStatus.NotInstalled -> {
+                val msg = when {
+                    isVisionApiMode && status.missingBytes == 0L && status.missingGatewayConfig -> when (gatewaySource) {
+                        CodexGatewaySource.EMBEDDED ->
+                            "말풍선 탐지 준비 완료 — 위에서 OpenAI 로그인 또는 auth.json을 등록해 주세요."
+                        CodexGatewaySource.OPENROUTER ->
+                            "말풍선 탐지 준비 완료 — 위에서 OpenRouter API 키를 저장해 주세요."
+                        CodexGatewaySource.EXTERNAL ->
+                            "말풍선 탐지 준비 완료 — 위에서 외부 게이트웨이 주소를 입력하고 저장해 주세요."
+                    }
+                    isVisionApiMode && status.missingBytes > 0L ->
+                        "말풍선 탐지기 미설치 · 필요 용량 ${formatByteSize(status.missingBytes)} (OCR·LLM 불필요)"
+                    status.missingCustomModel && status.missingBytes == 0L ->
+                        "탐지·OCR 준비 완료 — 아래에서 .litertlm 또는 .gguf 파일을 선택해 주세요."
+                    else -> "미설치 · 다운로드 필요 용량 ${formatByteSize(status.missingBytes)}"
+                }
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is ModelInstallStatus.Error -> {
+                Text(
+                    text = status.message,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val needsDownload = when (val status = uiState.translationInstallStatus) {
+                is ModelInstallStatus.NotInstalled -> status.missingBytes > 0L
+                is ModelInstallStatus.Error -> true
+                else -> false
+            }
+            if (uiState.translationInstallStatus is ModelInstallStatus.Downloading) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.tick()
+                        onIntent(SettingsIntent.CancelTranslationModelDownload)
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("다운로드 취소")
+                }
+            } else if (needsDownload) {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onIntent(SettingsIntent.StartTranslationModelDownload)
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    elevation = ShadowlessDefaults.buttonElevation(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (isVisionApiMode) "말풍선 탐지기 설치 (11MB)" else "모델 다운로드")
+                }
+            }
+            if (!isVisionApiMode && uiState.translationSettings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
+                FilledTonalButton(
+                    onClick = {
+                        haptics.click()
+                        onImportCustomModel()
+                    },
+                    enabled = !uiState.isImportingCustomModel,
+                    shape = ExpressiveShapeTokens.Pill,
+                    elevation = ShadowlessDefaults.buttonElevation(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (uiState.isImportingCustomModel) "복사 중..." else "모델 불러오기")
+                }
+            }
+            if (uiState.translationInstallStatus is ModelInstallStatus.Ready) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.reject()
+                        onIntent(SettingsIntent.DeleteTranslationModels)
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("설치 모델 삭제", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        SettingsSwitchRow(
+            title = "다음 1~2페이지 백그라운드 선번역",
+            subtitle = "현재 페이지를 읽는 동안 다음 페이지를 미리 번역해 대기 시간을 줄입니다.",
+            checked = uiState.translationSettings.autoPrefetchNextPages,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleTranslationPrefetch(it)) },
+        )
+
+        if (!isVisionApiMode) {
+            val threadSliderState = rememberSliderState(
+                uiState.translationSettings.threadCount.toFloat(),
+                3,
+                2f..6f,
+            )
+            LaunchedEffect(uiState.translationSettings.threadCount) {
+                val target = uiState.translationSettings.threadCount.toFloat()
+                if (threadSliderState.value != target) threadSliderState.value = target
+            }
+            Column {
+                Text(
+                    text = "CPU 추론 스레드 수: ${uiState.translationSettings.threadCount}",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Slider(
+                    state = threadSliderState,
+                    onValueChange = {
+                        val next = it.roundToInt()
+                        if (next != uiState.translationSettings.threadCount) haptics.segmentTick()
+                        threadSliderState.value = it
+                        onIntent(SettingsIntent.SetTranslationThreads(next))
+                    },
+                )
+            }
+        }
+
+        val confSliderState = rememberSliderState(
+            uiState.translationSettings.confidenceThreshold,
+            8,
+            0.15f..0.60f,
+        )
+        LaunchedEffect(uiState.translationSettings.confidenceThreshold) {
+            val target = uiState.translationSettings.confidenceThreshold
+            if (kotlin.math.abs(confSliderState.value - target) > 0.005f) {
+                confSliderState.value = target
+            }
+        }
+        Column {
+            Text(
+                text = "말풍선 탐지 임계값: ${String.format(Locale.US, "%.2f", uiState.translationSettings.confidenceThreshold)}",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                state = confSliderState,
+                onValueChange = {
+                    val rounded = (it * 20f).roundToInt() / 20f
+                    if (kotlin.math.abs(rounded - uiState.translationSettings.confidenceThreshold) > 0.005f) {
+                        haptics.segmentTick()
+                    }
+                    confSliderState.value = it
+                    onIntent(SettingsIntent.SetTranslationConfidence(rounded))
+                },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "번역 캐시: %,d페이지 저장됨".format(uiState.translationCachedPages),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    onIntent(SettingsIntent.ClearTranslationCache)
+                },
+                enabled = uiState.translationCachedPages > 0,
+            ) {
+                Text("캐시 비우기")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ViewerAndFilterCategoryContent(
+    uiState: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    SettingsSectionCard(title = "뷰어 기본 설정", icon = Icons.AutoMirrored.Rounded.MenuBook) {
+        Text("기본 읽기 모드", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ReadMode.entries,
+            selected = uiState.readerSettings.defaultReadMode,
+            labelProvider = { it.shortKoreanLabel() },
+            onSelect = { onIntent(SettingsIntent.SelectDefaultReadMode(it)) },
+        )
+        SettingsSwitchRow(
+            title = "볼륨 키로 페이지 넘기기",
+            subtitle = "뷰어에서 볼륨 상/하 버튼으로 이전·다음 페이지 이동",
+            checked = uiState.readerSettings.volumeKeyNavigation,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleVolumeKeyNav(it)) },
+        )
+        SettingsSwitchRow(
+            title = "좌/우 탭 영역 반전",
+            subtitle = "화면 좌·우 터치 이동 방향을 반대로 전환",
+            checked = uiState.readerSettings.invertTapZones,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleInvertTapZones(it)) },
+        )
+        SettingsSwitchRow(
+            title = "여백 자동 자르기",
+            subtitle = "단색 상하좌우 여백을 자동으로 제거해 화면을 넓게 표시",
+            checked = uiState.readerSettings.autoCropMargins,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleAutoCrop(it)) },
+        )
+        SettingsSwitchRow(
+            title = "열람 중 화면 켜짐 유지",
+            subtitle = "뷰어 화면에서 자동 절전을 방지",
+            checked = uiState.readerSettings.keepScreenOn,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleKeepScreenOn(it)) },
+        )
+        SettingsSwitchRow(
+            title = "폴더블 펼침 시 자동 양면 보기",
+            subtitle = "가로 펼침 또는 북 모드에서 자동으로 2페이지를 모아봅니다. 뷰어에서 직접 모드를 고르면 회전해도 유지됩니다.",
+            checked = uiState.readerSettings.autoDoublePageOnUnfold,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleAutoDoublePageOnUnfold(it)) },
+        )
+    }
+
+    SettingsSectionCard(title = "햅틱 피드백", icon = Icons.Rounded.Vibration) {
+        SettingsSwitchRow(
+            title = "고급 햅틱 피드백",
+            subtitle = "슬라이더 눈금, 스위치 전환, 페이지 넘김, 길게 누르기 시 미세 진동을 제공합니다.",
+            checked = uiState.hapticsEnabled,
+            onCheckedChange = { enabled ->
+                if (enabled) haptics.previewToggleOn()
+                onIntent(SettingsIntent.ToggleHaptics(enabled))
+            },
+            playSwitchHaptic = false,
+        )
+    }
+
+    SettingsSectionCard(title = "마스터 필터 (장르 일괄 차단)", icon = Icons.Rounded.FilterAltOff) {
+        val allMasterEnabled = uiState.enabledMasterFilters.size == MasterFilterPreset.entries.size
+        val blockedTagCount = remember(uiState.enabledMasterFilters) {
+            MasterFilterPreset.collectBlockedTags(uiState.enabledMasterFilters).size
+        }
+        SettingsSwitchRow(
+            title = "전체 마스터 필터 일괄 차단",
+            subtitle = if (blockedTagCount > 0) {
+                "현재 ${uiState.enabledMasterFilters.size}개 그룹 (총 ${blockedTagCount}개 태그)을 탐색 목록에서 숨기는 중입니다."
+            } else {
+                "게이물, 스캇물, 네토라레, 고어 등 원치 않는 장르를 한 번에 숨깁니다."
+            },
+            checked = allMasterEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.SetAllMasterFilters(it)) },
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MasterFilterPreset.entries.forEach { preset ->
+                val active = preset in uiState.enabledMasterFilters
+                FilterChip(
+                    selected = active,
+                    onClick = {
+                        haptics.toggle(!active)
+                        onIntent(SettingsIntent.ToggleMasterFilter(preset))
+                    },
+                    label = { Text(preset.label) },
+                    shape = ExpressiveShapeTokens.Pill,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NetworkCategoryContent(
+    uiState: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    SettingsSectionCard(title = "네트워크 및 SNI 검열 우회", icon = Icons.Rounded.Dns) {
+        Text("DoH (DNS over HTTPS)", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = DohProvider.entries,
+            selected = uiState.bypassConfig.dohProvider,
+            labelProvider = { provider ->
+                when (provider) {
+                    DohProvider.CLOUDFLARE -> "Cloudflare"
+                    DohProvider.GOOGLE -> "Google"
+                    DohProvider.SYSTEM -> "시스템"
+                }
+            },
+            onSelect = { onIntent(SettingsIntent.SelectDohProvider(it)) },
+        )
+
+        SettingsSwitchRow(
+            title = "TLS SNI 패킷 분할 우회",
+            subtitle = "ClientHello 핸드셰이크의 SNI를 분할 전송해 HTTPS 차단을 우회합니다.",
+            checked = uiState.bypassConfig.sniFragmentationEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleSniFragmentation(it)) },
+        )
+
+        if (uiState.bypassConfig.sniFragmentationEnabled) {
+            val fragSliderState = rememberSliderState(
+                uiState.bypassConfig.sniFragmentSizeBytes.toFloat(),
+                0,
+                16f..128f,
+            )
+            LaunchedEffect(uiState.bypassConfig.sniFragmentSizeBytes) {
+                val target = uiState.bypassConfig.sniFragmentSizeBytes.toFloat()
+                if (fragSliderState.value != target) fragSliderState.value = target
+            }
+            Column {
+                Text(
+                    text = "기본 분할 크기: ${uiState.bypassConfig.sniFragmentSizeBytes} bytes",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Slider(
+                    state = fragSliderState,
+                    onValueChange = {
+                        val nextBytes = it.roundToInt()
+                        if (nextBytes != uiState.bypassConfig.sniFragmentSizeBytes) {
+                            haptics.segmentTick()
+                        }
+                        fragSliderState.value = it
+                        onIntent(SettingsIntent.SetSniFragmentSize(nextBytes))
+                    },
+                )
+            }
+        }
+
+        Text("사용자 지정 프록시", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ProxyMode.entries,
+            selected = uiState.bypassConfig.proxyMode,
+            labelProvider = { mode ->
+                when (mode) {
+                    ProxyMode.NONE -> "사용 안 함"
+                    ProxyMode.HTTP -> "HTTP"
+                    ProxyMode.SOCKS5 -> "SOCKS5"
+                }
+            },
+            onSelect = { onIntent(SettingsIntent.SelectProxyMode(it)) },
+        )
+
+        if (uiState.bypassConfig.proxyMode != ProxyMode.NONE) {
+            var proxyHost by remember(uiState.bypassConfig.proxyHost) {
+                mutableStateOf(uiState.bypassConfig.proxyHost)
+            }
+            var proxyPort by remember(uiState.bypassConfig.proxyPort) {
+                mutableStateOf(
+                    uiState.bypassConfig.proxyPort.takeIf { it > 0 }?.toString().orEmpty(),
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = proxyHost,
+                    onValueChange = { proxyHost = it },
+                    label = { Text("호스트") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f),
+                )
+                OutlinedTextField(
+                    value = proxyPort,
+                    onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
+                    label = { Text("포트") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            FilledTonalButton(
+                onClick = {
+                    haptics.confirm()
+                    val port = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 0
+                    onIntent(SettingsIntent.UpdateProxyEndpoint(proxyHost, port))
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+            ) {
+                Text("프록시 적용")
+            }
+        }
+
+        val concurrentSliderState = rememberSliderState(
+            uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f),
+            13,
+            2f..16f,
+        )
+        LaunchedEffect(uiState.bypassConfig.maxConcurrentImageDownloads) {
+            val target = uiState.bypassConfig.maxConcurrentImageDownloads.toFloat().coerceIn(2f, 16f)
+            if (concurrentSliderState.value != target) concurrentSliderState.value = target
+        }
+        Column {
+            Text(
+                text = "이미지 동시 다운로드 수: ${uiState.bypassConfig.maxConcurrentImageDownloads}",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                state = concurrentSliderState,
+                onValueChange = {
+                    val nextCount = it.roundToInt()
+                    if (nextCount != uiState.bypassConfig.maxConcurrentImageDownloads) {
+                        haptics.segmentTick()
+                    }
+                    concurrentSliderState.value = it
+                    onIntent(SettingsIntent.SetMaxConcurrentImages(nextCount))
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrivacyCategoryContent(
+    uiState: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+    onOpenPinDialog: () -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    SettingsSectionCard(title = "프라이버시 및 보안", icon = Icons.Rounded.Shield) {
+        SettingsSwitchRow(
+            title = "최근 앱 화면 가리기 (FLAG_SECURE)",
+            subtitle = "앱 전환기 미리보기 및 화면 캡처를 차단합니다.",
+            checked = uiState.privacySettings.flagSecureEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleFlagSecure(it)) },
+        )
+        SettingsSwitchRow(
+            title = "시크릿 모드",
+            subtitle = "활성화 시 읽기 기록과 검색 기록을 DB에 남기지 않습니다.",
+            checked = uiState.privacySettings.incognitoMode,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleIncognito(it)) },
+        )
+        SettingsSwitchRow(
+            title = "생체 인증 앱 잠금 (지문·안면)",
+            subtitle = "앱 실행 또는 복귀 시 생체 인증으로 잠금을 해제합니다.",
+            checked = uiState.privacySettings.biometricLockEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleBiometricLock(it)) },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.click()
+                    onOpenPinDialog()
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+            ) {
+                Text(if (uiState.privacySettings.hasPinConfigured) "PIN 변경" else "PIN 설정")
+            }
+            if (uiState.privacySettings.hasPinConfigured) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.reject()
+                        onIntent(SettingsIntent.ClearPin)
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                ) {
+                    Text("PIN 해제", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DataAndAppCategoryContent(
+    uiState: SettingsUiState,
+    onIntent: (SettingsIntent) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onImportExternalBookmarks: () -> Unit,
+    onImportExternalFolder: () -> Unit,
+    onImportExternalArchives: () -> Unit,
+) {
+    val haptics = LocalAppHaptics.current
+
+    SettingsSectionCard(title = "데이터 백업 · 복원 및 외부 가져오기", icon = Icons.Rounded.Backup) {
+        Text(
+            text = "JSON 백업/복원과 더불어 Mihon·Tachiyomi(.tachibk), Violet·EhViewer(.db/.json), 다운로드 폴더 및 CBZ/ZIP 만화를 가져올 수 있습니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = onExportBackup,
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("백업 내보내기")
+            }
+            OutlinedButton(
+                onClick = onImportBackup,
+                shape = ExpressiveShapeTokens.Pill,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("백업 복원")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.click()
+                    onImportExternalBookmarks()
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("다른 앱 북마크")
+            }
+            FilledTonalButton(
+                onClick = {
+                    haptics.click()
+                    onImportExternalFolder()
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("만화 폴더")
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                haptics.click()
+                onImportExternalArchives()
+            },
+            shape = ExpressiveShapeTokens.Pill,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("압축 파일(.cbz · .zip) 가져오기")
+        }
+    }
+
+    SettingsSectionCard(title = "로컬 태그 사전 (Room FTS4)", icon = Icons.Rounded.Translate) {
+        Text(
+            text = "색인된 태그: %,d건".format(uiState.tagDictionaryCount),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        FilledTonalButton(
+            onClick = {
+                haptics.confirm()
+                onIntent(SettingsIntent.SyncTagDictionary)
+            },
+            enabled = !uiState.isSyncingTags,
+            shape = ExpressiveShapeTokens.Pill,
+            elevation = ShadowlessDefaults.buttonElevation(),
+        ) {
+            Text(if (uiState.isSyncingTags) "동기화 중..." else "원격 태그 사전 갱신 (/js/data.js)")
+        }
+    }
+
+    SettingsSectionCard(title = "앱 업데이트", icon = Icons.Rounded.SystemUpdate) {
+        val lastCheckedText = remember(uiState.updateSettings.lastCheckedAtMillis) {
+            val millis = uiState.updateSettings.lastCheckedAtMillis
+            if (millis <= 0L) {
+                "아직 확인하지 않음"
+            } else {
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
+            }
+        }
+
+        Text(
+            text = "현재 버전: v${uiState.currentVersionName} (${uiState.currentVersionCode})",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            text = "마지막 확인: $lastCheckedText",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        uiState.updateStatusMessage?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
+        SettingsSwitchRow(
+            title = "앱 실행 시 자동 업데이트 확인",
+            subtitle = "12시간 주기로 GitHub 릴리스의 새 버전을 확인하고 자동 설치를 안내합니다.",
+            checked = uiState.updateSettings.autoCheckEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleAutoUpdateCheck(it)) },
+        )
+
+        Button(
+            onClick = {
+                haptics.click()
+                onIntent(SettingsIntent.CheckForUpdateNow)
+            },
+            enabled = !uiState.isCheckingUpdate,
+            shape = ExpressiveShapeTokens.Pill,
+            elevation = ShadowlessDefaults.buttonElevation(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (uiState.isCheckingUpdate) "확인 중..." else "지금 업데이트 확인")
+        }
     }
 }
 

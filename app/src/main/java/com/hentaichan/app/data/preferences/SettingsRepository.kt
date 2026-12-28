@@ -22,9 +22,14 @@ import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.SavedExploreQuery
 import com.hentaichan.app.domain.model.SavedExploreQueryCodec
 import com.hentaichan.app.domain.security.PinHasher
+import com.hentaichan.app.domain.translation.CodexAuthCodec
+import com.hentaichan.app.domain.translation.CodexGatewaySource
+import com.hentaichan.app.domain.translation.CodexOAuthTokens
+import com.hentaichan.app.domain.translation.CodexWireApi
 import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
+import com.hentaichan.app.domain.translation.TranslationBackendMode
 import com.hentaichan.app.domain.update.AppUpdateSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -40,7 +45,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -87,6 +92,7 @@ class SettingsRepository @Inject constructor(
         val ENABLED_MASTER_FILTERS = stringSetPreferencesKey("enabled_master_filters")
         val TAG_SEED_VERSION = intPreferencesKey("tag_seed_version")
 
+        val TRANSLATION_BACKEND_MODE = stringPreferencesKey("translation_backend_mode")
         val TRANSLATION_MODEL_PROFILE = stringPreferencesKey("translation_model_profile")
         val TRANSLATION_ACCELERATION_MODE = stringPreferencesKey("translation_acceleration_mode")
         val TRANSLATION_CUSTOM_MODEL_NAME = stringPreferencesKey("translation_custom_model_name")
@@ -94,63 +100,46 @@ class SettingsRepository @Inject constructor(
         val TRANSLATION_AUTO_PREFETCH = booleanPreferencesKey("translation_auto_prefetch")
         val TRANSLATION_CONFIDENCE = floatPreferencesKey("translation_confidence")
         val TRANSLATION_THREADS = intPreferencesKey("translation_threads")
+        val CODEX_GATEWAY_SOURCE = stringPreferencesKey("codex_gateway_source")
+        val CODEX_GATEWAY_URL = stringPreferencesKey("codex_gateway_url")
+        val CODEX_API_KEY = stringPreferencesKey("codex_api_key")
+        val CODEX_MODEL = stringPreferencesKey("codex_model")
+        val CODEX_WIRE_API = stringPreferencesKey("codex_wire_api")
+        val CODEX_OAUTH_ACCESS_TOKEN = stringPreferencesKey("codex_oauth_access_token")
+        val CODEX_OAUTH_REFRESH_TOKEN = stringPreferencesKey("codex_oauth_refresh_token")
+        val CODEX_OAUTH_ACCOUNT_ID = stringPreferencesKey("codex_oauth_account_id")
+        val CODEX_OAUTH_EMAIL = stringPreferencesKey("codex_oauth_email")
+        val CODEX_OAUTH_EXPIRES_AT = longPreferencesKey("codex_oauth_expires_at")
+        val CODEX_CLIENT_VERSION = stringPreferencesKey("codex_client_version")
+        val CODEX_CLIENT_VERSION_CHECKED_AT = longPreferencesKey("codex_client_version_checked_at")
+        val OPENROUTER_API_KEY = stringPreferencesKey("openrouter_api_key")
+        val OPENROUTER_MODEL = stringPreferencesKey("openrouter_model")
     }
 
     val bypassConfig: Flow<NetworkBypassConfig> = context.settingsDataStore.data.map { prefs ->
-        val config = NetworkBypassConfig(
-            dohProvider = prefs[Keys.DOH_PROVIDER]?.let { name ->
-                DohProvider.entries.firstOrNull { it.name == name }
-            } ?: DohProvider.CLOUDFLARE,
-            sniFragmentationEnabled = prefs[Keys.SNI_FRAGMENT_ENABLED] ?: true,
-            sniFragmentSizeBytes = prefs[Keys.SNI_FRAGMENT_SIZE]
-                ?: NetworkBypassConfig.DEFAULT_FRAGMENT_SIZE_BYTES,
-            sniFragmentDelayMillis = prefs[Keys.SNI_FRAGMENT_DELAY]
-                ?: NetworkBypassConfig.DEFAULT_FRAGMENT_DELAY_MILLIS,
-            proxyMode = prefs[Keys.PROXY_MODE]?.let { name ->
-                ProxyMode.entries.firstOrNull { it.name == name }
-            } ?: ProxyMode.NONE,
-            proxyHost = prefs[Keys.PROXY_HOST].orEmpty(),
-            proxyPort = prefs[Keys.PROXY_PORT] ?: 0,
-            maxConcurrentImageDownloads = prefs[Keys.MAX_CONCURRENT_IMAGES]
-                ?: NetworkBypassConfig.DEFAULT_MAX_CONCURRENT_IMAGES,
-        )
+        val config = prefs.toBypassConfig()
         bypassConfigProvider.update(config)
         config
     }
 
     val readerSettings: Flow<ReaderSettings> = context.settingsDataStore.data.map { prefs ->
-        ReaderSettings(
-            defaultReadMode = prefs[Keys.READ_MODE]?.let { name ->
-                ReadMode.entries.firstOrNull { it.name == name }
-            } ?: ReadMode.RTL,
-            volumeKeyNavigation = prefs[Keys.VOLUME_KEY_NAV] ?: true,
-            invertTapZones = prefs[Keys.INVERT_TAP_ZONES] ?: false,
-            autoCropMargins = prefs[Keys.AUTO_CROP_MARGINS] ?: false,
-            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
-            autoDoublePageOnUnfold = prefs[Keys.AUTO_DOUBLE_PAGE_ON_UNFOLD] ?: true,
-        )
+        prefs.toReaderSettings()
     }
 
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val privacyWriteMutex = Mutex()
-    private val privacyRevision = AtomicLong(0L)
-    @Volatile
-    private var isPrivacyHydrated = false
+    private val pendingPrivacyWrites = AtomicInteger(0)
+    private val _isPrivacyHydrated = MutableStateFlow(false)
+    val isPrivacyHydrated: StateFlow<Boolean> = _isPrivacyHydrated.asStateFlow()
     private val _privacySettings = MutableStateFlow(PrivacySettings())
 
     init {
         persistenceScope.launch {
             context.settingsDataStore.data.collect { prefs ->
-                val diskState = PrivacySettings(
-                    flagSecureEnabled = prefs[Keys.FLAG_SECURE] ?: true,
-                    incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
-                    biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-                    hasPinConfigured = !prefs[Keys.PIN_HASH].isNullOrBlank() && !prefs[Keys.PIN_SALT].isNullOrBlank(),
-                )
-                if (privacyRevision.get() == 0L || _privacySettings.value == diskState) {
-                    _privacySettings.value = diskState
-                    isPrivacyHydrated = true
+                if (pendingPrivacyWrites.get() == 0) {
+                    _privacySettings.value = prefs.toPrivacySettings()
                 }
+                _isPrivacyHydrated.value = true
             }
         }
     }
@@ -175,27 +164,7 @@ class SettingsRepository @Inject constructor(
     }
 
     val localTranslationSettings: Flow<LocalTranslationSettings> = context.settingsDataStore.data.map { prefs ->
-        val rawProfile = prefs[Keys.TRANSLATION_MODEL_PROFILE]
-        val profile = when (rawProfile) {
-            "QWEN3_1_7B", "QWEN3_4B" -> LocalModelProfile.QWEN3_1_7B_BALANCED
-            "CUSTOM_GGUF" -> LocalModelProfile.CUSTOM_LOCAL
-            else -> rawProfile?.let { name ->
-                LocalModelProfile.entries.firstOrNull { it.name == name }
-            } ?: LocalModelProfile.QWEN3_0_6B_FAST
-        }
-        val accelMode = prefs[Keys.TRANSLATION_ACCELERATION_MODE]?.let { name ->
-            HardwareAccelerationMode.entries.firstOrNull { it.name == name }
-        } ?: HardwareAccelerationMode.AUTO
-
-        LocalTranslationSettings(
-            selectedProfile = profile,
-            accelerationMode = accelMode,
-            customModelDisplayName = prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME].orEmpty(),
-            customModelFileName = prefs[Keys.TRANSLATION_CUSTOM_MODEL_FILE].orEmpty(),
-            autoPrefetchNextPages = prefs[Keys.TRANSLATION_AUTO_PREFETCH] ?: true,
-            confidenceThreshold = (prefs[Keys.TRANSLATION_CONFIDENCE] ?: 0.28f).coerceIn(0.15f, 0.70f),
-            threadCount = (prefs[Keys.TRANSLATION_THREADS] ?: 4).coerceIn(2, 8),
-        )
+        prefs.toLocalTranslationSettings()
     }
 
     suspend fun syncBypassConfigOnStartup() {
@@ -203,10 +172,10 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun updateBypassConfig(transform: (NetworkBypassConfig) -> NetworkBypassConfig) {
-        val current = bypassConfig.first()
-        val updated = transform(current)
-        bypassConfigProvider.update(updated)
+        var latest = NetworkBypassConfig()
         context.settingsDataStore.edit { prefs ->
+            val updated = transform(prefs.toBypassConfig())
+            latest = updated
             prefs[Keys.DOH_PROVIDER] = updated.dohProvider.name
             prefs[Keys.SNI_FRAGMENT_ENABLED] = updated.sniFragmentationEnabled
             prefs[Keys.SNI_FRAGMENT_SIZE] = updated.sniFragmentSizeBytes.coerceIn(5, 256)
@@ -216,12 +185,12 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.PROXY_PORT] = updated.proxyPort.coerceIn(0, 65535)
             prefs[Keys.MAX_CONCURRENT_IMAGES] = updated.maxConcurrentImageDownloads.coerceIn(2, 16)
         }
+        bypassConfigProvider.update(latest)
     }
 
     suspend fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
-        val current = readerSettings.first()
-        val updated = transform(current)
         context.settingsDataStore.edit { prefs ->
+            val updated = transform(prefs.toReaderSettings())
             prefs[Keys.READ_MODE] = updated.defaultReadMode.name
             prefs[Keys.VOLUME_KEY_NAV] = updated.volumeKeyNavigation
             prefs[Keys.INVERT_TAP_ZONES] = updated.invertTapZones
@@ -232,18 +201,18 @@ class SettingsRepository @Inject constructor(
     }
 
     fun setFlagSecure(enabled: Boolean) {
-        updatePrivacyOptimistic { it.copy(flagSecureEnabled = enabled) }
+        _privacySettings.update { it.copy(flagSecureEnabled = enabled) }
         persistPrivacyAsync { it[Keys.FLAG_SECURE] = enabled }
     }
 
     fun setIncognitoMode(enabled: Boolean) {
-        updatePrivacyOptimistic { it.copy(incognitoMode = enabled) }
+        _privacySettings.update { it.copy(incognitoMode = enabled) }
         persistPrivacyAsync { it[Keys.INCOGNITO_MODE] = enabled }
     }
 
     fun toggleQuickPrivacyMode(): Boolean {
         val nextIncognito = !_privacySettings.value.incognitoMode
-        updatePrivacyOptimistic { current ->
+        _privacySettings.update { current ->
             current.copy(
                 incognitoMode = nextIncognito,
                 flagSecureEnabled = if (nextIncognito) true else current.flagSecureEnabled,
@@ -259,29 +228,51 @@ class SettingsRepository @Inject constructor(
     }
 
     fun setBiometricLock(enabled: Boolean) {
-        updatePrivacyOptimistic { it.copy(biometricLockEnabled = enabled) }
+        _privacySettings.update { it.copy(biometricLockEnabled = enabled) }
         persistPrivacyAsync { it[Keys.BIOMETRIC_LOCK] = enabled }
     }
 
     suspend fun setPin(pin: String) {
         val hashed = PinHasher.hashPin(pin)
-        updatePrivacyOptimistic { it.copy(hasPinConfigured = true) }
-        privacyWriteMutex.withLock {
-            context.settingsDataStore.edit {
-                it[Keys.PIN_HASH] = hashed.hashBase64
-                it[Keys.PIN_SALT] = hashed.saltBase64
+        pendingPrivacyWrites.incrementAndGet()
+        _privacySettings.update { it.copy(hasPinConfigured = true) }
+        var decremented = false
+        try {
+            privacyWriteMutex.withLock {
+                val committed = context.settingsDataStore.edit {
+                    it[Keys.PIN_HASH] = hashed.hashBase64
+                    it[Keys.PIN_SALT] = hashed.saltBase64
+                }
+                decremented = true
+                if (pendingPrivacyWrites.decrementAndGet() == 0) {
+                    _privacySettings.value = committed.toPrivacySettings()
+                }
+                _isPrivacyHydrated.value = true
             }
+        } finally {
+            if (!decremented) pendingPrivacyWrites.decrementAndGet()
         }
     }
 
     suspend fun clearPin() {
-        updatePrivacyOptimistic { it.copy(hasPinConfigured = false, biometricLockEnabled = false) }
-        privacyWriteMutex.withLock {
-            context.settingsDataStore.edit {
-                it.remove(Keys.PIN_HASH)
-                it.remove(Keys.PIN_SALT)
-                it[Keys.BIOMETRIC_LOCK] = false
+        pendingPrivacyWrites.incrementAndGet()
+        _privacySettings.update { it.copy(hasPinConfigured = false, biometricLockEnabled = false) }
+        var decremented = false
+        try {
+            privacyWriteMutex.withLock {
+                val committed = context.settingsDataStore.edit {
+                    it.remove(Keys.PIN_HASH)
+                    it.remove(Keys.PIN_SALT)
+                    it[Keys.BIOMETRIC_LOCK] = false
+                }
+                decremented = true
+                if (pendingPrivacyWrites.decrementAndGet() == 0) {
+                    _privacySettings.value = committed.toPrivacySettings()
+                }
+                _isPrivacyHydrated.value = true
             }
+        } finally {
+            if (!decremented) pendingPrivacyWrites.decrementAndGet()
         }
     }
 
@@ -293,22 +284,27 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun isIncognitoEnabled(): Boolean {
-        if (isPrivacyHydrated || privacyRevision.get() > 0L) {
+        if (_isPrivacyHydrated.value || pendingPrivacyWrites.get() > 0) {
             return _privacySettings.value.incognitoMode
         }
         return context.settingsDataStore.data.first()[Keys.INCOGNITO_MODE] ?: false
     }
 
-    private fun updatePrivacyOptimistic(transform: (PrivacySettings) -> PrivacySettings) {
-        privacyRevision.incrementAndGet()
-        isPrivacyHydrated = true
-        _privacySettings.update(transform)
-    }
-
     private fun persistPrivacyAsync(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        pendingPrivacyWrites.incrementAndGet()
         persistenceScope.launch {
-            privacyWriteMutex.withLock {
-                context.settingsDataStore.edit(block)
+            var decremented = false
+            try {
+                privacyWriteMutex.withLock {
+                    val committed = context.settingsDataStore.edit(block)
+                    decremented = true
+                    if (pendingPrivacyWrites.decrementAndGet() == 0) {
+                        _privacySettings.value = committed.toPrivacySettings()
+                    }
+                    _isPrivacyHydrated.value = true
+                }
+            } finally {
+                if (!decremented) pendingPrivacyWrites.decrementAndGet()
             }
         }
     }
@@ -395,12 +391,64 @@ class SettingsRepository @Inject constructor(
         context.settingsDataStore.edit { it[Keys.TAG_SEED_VERSION] = version }
     }
 
+    val codexOAuthTokens: Flow<CodexOAuthTokens> = context.settingsDataStore.data.map { prefs ->
+        prefs.toCodexOAuthTokens()
+    }
+
+    suspend fun loadCodexOAuthTokens(): CodexOAuthTokens {
+        return context.settingsDataStore.data.first().toCodexOAuthTokens()
+    }
+
+    suspend fun saveCodexOAuthTokens(tokens: CodexOAuthTokens) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CODEX_OAUTH_ACCESS_TOKEN] = tokens.accessToken.trim()
+            prefs[Keys.CODEX_OAUTH_REFRESH_TOKEN] = tokens.refreshToken.trim()
+            prefs[Keys.CODEX_OAUTH_ACCOUNT_ID] = tokens.accountId.trim()
+            prefs[Keys.CODEX_OAUTH_EMAIL] = tokens.email.trim()
+            prefs[Keys.CODEX_OAUTH_EXPIRES_AT] = tokens.expiresAtMillis
+        }
+    }
+
+    suspend fun clearCodexOAuthTokens() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.CODEX_OAUTH_ACCESS_TOKEN)
+            prefs.remove(Keys.CODEX_OAUTH_REFRESH_TOKEN)
+            prefs.remove(Keys.CODEX_OAUTH_ACCOUNT_ID)
+            prefs.remove(Keys.CODEX_OAUTH_EMAIL)
+            prefs.remove(Keys.CODEX_OAUTH_EXPIRES_AT)
+        }
+    }
+
+    suspend fun loadCodexClientVersionCache(): Pair<String, Long> {
+        val prefs = context.settingsDataStore.data.first()
+        val version = CodexAuthCodec.maxSemver(
+            prefs[Keys.CODEX_CLIENT_VERSION],
+            CodexAuthCodec.DEFAULT_CLIENT_VERSION,
+        )
+        val checkedAt = prefs[Keys.CODEX_CLIENT_VERSION_CHECKED_AT] ?: 0L
+        return version to checkedAt
+    }
+
+    suspend fun saveCodexClientVersion(version: String, checkedAtMillis: Long) {
+        val normalized = CodexAuthCodec.normalizeClientVersion(version) ?: return
+        context.settingsDataStore.edit { prefs ->
+            val best = CodexAuthCodec.maxSemver(
+                prefs[Keys.CODEX_CLIENT_VERSION],
+                CodexAuthCodec.maxSemver(normalized, CodexAuthCodec.DEFAULT_CLIENT_VERSION),
+            )
+            prefs[Keys.CODEX_CLIENT_VERSION] = best
+            if (checkedAtMillis > 0L) {
+                prefs[Keys.CODEX_CLIENT_VERSION_CHECKED_AT] = checkedAtMillis
+            }
+        }
+    }
+
     suspend fun updateLocalTranslationSettings(
         transform: (LocalTranslationSettings) -> LocalTranslationSettings,
     ) {
-        val current = localTranslationSettings.first()
-        val updated = transform(current)
         context.settingsDataStore.edit { prefs ->
+            val updated = transform(prefs.toLocalTranslationSettings())
+            prefs[Keys.TRANSLATION_BACKEND_MODE] = updated.backendMode.name
             prefs[Keys.TRANSLATION_MODEL_PROFILE] = updated.selectedProfile.name
             prefs[Keys.TRANSLATION_ACCELERATION_MODE] = updated.accelerationMode.name
             prefs[Keys.TRANSLATION_CUSTOM_MODEL_NAME] = updated.customModelDisplayName.trim()
@@ -408,6 +456,104 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.TRANSLATION_AUTO_PREFETCH] = updated.autoPrefetchNextPages
             prefs[Keys.TRANSLATION_CONFIDENCE] = updated.confidenceThreshold.coerceIn(0.15f, 0.70f)
             prefs[Keys.TRANSLATION_THREADS] = updated.threadCount.coerceIn(2, 8)
+            prefs[Keys.CODEX_GATEWAY_SOURCE] = updated.codexGatewaySource.name
+            prefs[Keys.CODEX_GATEWAY_URL] = updated.codexGatewayUrl.trim()
+            prefs[Keys.CODEX_API_KEY] = updated.codexApiKey.trim()
+            prefs[Keys.CODEX_MODEL] = updated.codexModel.trim().ifBlank { LocalTranslationSettings.DEFAULT_CODEX_MODEL }
+            prefs[Keys.CODEX_WIRE_API] = updated.codexWireApi.name
+            prefs[Keys.OPENROUTER_API_KEY] = updated.openRouterApiKey.trim()
+            prefs[Keys.OPENROUTER_MODEL] = updated.openRouterModel.trim()
+                .ifBlank { LocalTranslationSettings.DEFAULT_OPENROUTER_MODEL }
         }
     }
+
+    private fun Preferences.toBypassConfig(): NetworkBypassConfig = NetworkBypassConfig(
+        dohProvider = this[Keys.DOH_PROVIDER]?.let { name ->
+            DohProvider.entries.firstOrNull { it.name == name }
+        } ?: DohProvider.CLOUDFLARE,
+        sniFragmentationEnabled = this[Keys.SNI_FRAGMENT_ENABLED] ?: true,
+        sniFragmentSizeBytes = this[Keys.SNI_FRAGMENT_SIZE]
+            ?: NetworkBypassConfig.DEFAULT_FRAGMENT_SIZE_BYTES,
+        sniFragmentDelayMillis = this[Keys.SNI_FRAGMENT_DELAY]
+            ?: NetworkBypassConfig.DEFAULT_FRAGMENT_DELAY_MILLIS,
+        proxyMode = this[Keys.PROXY_MODE]?.let { name ->
+            ProxyMode.entries.firstOrNull { it.name == name }
+        } ?: ProxyMode.NONE,
+        proxyHost = this[Keys.PROXY_HOST].orEmpty(),
+        proxyPort = this[Keys.PROXY_PORT] ?: 0,
+        maxConcurrentImageDownloads = this[Keys.MAX_CONCURRENT_IMAGES]
+            ?: NetworkBypassConfig.DEFAULT_MAX_CONCURRENT_IMAGES,
+    )
+
+    private fun Preferences.toReaderSettings(): ReaderSettings = ReaderSettings(
+        defaultReadMode = this[Keys.READ_MODE]?.let { name ->
+            ReadMode.entries.firstOrNull { it.name == name }
+        } ?: ReadMode.RTL,
+        volumeKeyNavigation = this[Keys.VOLUME_KEY_NAV] ?: true,
+        invertTapZones = this[Keys.INVERT_TAP_ZONES] ?: false,
+        autoCropMargins = this[Keys.AUTO_CROP_MARGINS] ?: false,
+        keepScreenOn = this[Keys.KEEP_SCREEN_ON] ?: true,
+        autoDoublePageOnUnfold = this[Keys.AUTO_DOUBLE_PAGE_ON_UNFOLD] ?: true,
+    )
+
+    private fun Preferences.toPrivacySettings(): PrivacySettings = PrivacySettings(
+        flagSecureEnabled = this[Keys.FLAG_SECURE] ?: true,
+        incognitoMode = this[Keys.INCOGNITO_MODE] ?: false,
+        biometricLockEnabled = this[Keys.BIOMETRIC_LOCK] ?: false,
+        hasPinConfigured = !this[Keys.PIN_HASH].isNullOrBlank() && !this[Keys.PIN_SALT].isNullOrBlank(),
+    )
+
+    private fun Preferences.toLocalTranslationSettings(): LocalTranslationSettings {
+        val backendMode = this[Keys.TRANSLATION_BACKEND_MODE]?.let { name ->
+            TranslationBackendMode.entries.firstOrNull { it.name == name }
+        } ?: TranslationBackendMode.LOCAL_ON_DEVICE
+        val rawProfile = this[Keys.TRANSLATION_MODEL_PROFILE]
+        val profile = when (rawProfile) {
+            "QWEN3_1_7B", "QWEN3_4B" -> LocalModelProfile.QWEN3_1_7B_BALANCED
+            "CUSTOM_GGUF" -> LocalModelProfile.CUSTOM_LOCAL
+            else -> rawProfile?.let { name ->
+                LocalModelProfile.entries.firstOrNull { it.name == name }
+            } ?: LocalModelProfile.QWEN3_0_6B_FAST
+        }
+        val accelMode = this[Keys.TRANSLATION_ACCELERATION_MODE]?.let { name ->
+            HardwareAccelerationMode.entries.firstOrNull { it.name == name }
+        } ?: HardwareAccelerationMode.AUTO
+        val gatewaySource = this[Keys.CODEX_GATEWAY_SOURCE]?.let { name ->
+            CodexGatewaySource.entries.firstOrNull { it.name == name }
+        } ?: CodexGatewaySource.EMBEDDED
+        val wireApi = this[Keys.CODEX_WIRE_API]?.let { name ->
+            CodexWireApi.entries.firstOrNull { it.name == name }
+        } ?: CodexWireApi.RESPONSES
+        val oauthTokens = this.toCodexOAuthTokens()
+
+        return LocalTranslationSettings(
+            backendMode = backendMode,
+            selectedProfile = profile,
+            accelerationMode = accelMode,
+            customModelDisplayName = this[Keys.TRANSLATION_CUSTOM_MODEL_NAME].orEmpty(),
+            customModelFileName = this[Keys.TRANSLATION_CUSTOM_MODEL_FILE].orEmpty(),
+            autoPrefetchNextPages = this[Keys.TRANSLATION_AUTO_PREFETCH] ?: true,
+            confidenceThreshold = (this[Keys.TRANSLATION_CONFIDENCE] ?: 0.28f).coerceIn(0.15f, 0.70f),
+            threadCount = (this[Keys.TRANSLATION_THREADS] ?: 4).coerceIn(2, 8),
+            codexGatewaySource = gatewaySource,
+            codexGatewayUrl = this[Keys.CODEX_GATEWAY_URL].orEmpty(),
+            codexApiKey = this[Keys.CODEX_API_KEY].orEmpty(),
+            codexModel = this[Keys.CODEX_MODEL]?.takeIf { it.isNotBlank() }
+                ?: LocalTranslationSettings.DEFAULT_CODEX_MODEL,
+            codexWireApi = wireApi,
+            codexOAuthSignedIn = oauthTokens.isSignedIn,
+            codexOAuthEmail = oauthTokens.email,
+            openRouterApiKey = this[Keys.OPENROUTER_API_KEY].orEmpty(),
+            openRouterModel = this[Keys.OPENROUTER_MODEL]?.takeIf { it.isNotBlank() }
+                ?: LocalTranslationSettings.DEFAULT_OPENROUTER_MODEL,
+        )
+    }
+
+    private fun Preferences.toCodexOAuthTokens(): CodexOAuthTokens = CodexOAuthTokens(
+        accessToken = this[Keys.CODEX_OAUTH_ACCESS_TOKEN].orEmpty(),
+        refreshToken = this[Keys.CODEX_OAUTH_REFRESH_TOKEN].orEmpty(),
+        accountId = this[Keys.CODEX_OAUTH_ACCOUNT_ID].orEmpty(),
+        email = this[Keys.CODEX_OAUTH_EMAIL].orEmpty(),
+        expiresAtMillis = this[Keys.CODEX_OAUTH_EXPIRES_AT] ?: 0L,
+    )
 }
