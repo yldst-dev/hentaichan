@@ -104,5 +104,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" release-artifacts/* --title "HentaiChan ${TAG}" --generate-notes || \
-            gh release upload "$TAG" release-artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release-artifacts/* --repo "$GITHUB_REPOSITORY" --title "HentaiChan ${TAG}" --generate-notes
+          fi
