@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
@@ -15,15 +14,12 @@ import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.domain.model.ReadMode
-import dagger.assisted.Assisted
-import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
-@HiltWorker
-class GalleryPreTranslateWorker @AssistedInject constructor(
-    @Assisted appContext: Context,
-    @Assisted workerParams: WorkerParameters,
+class GalleryPreTranslateWorker(
+    appContext: Context,
+    workerParams: WorkerParameters,
     private val galleryRepository: GalleryRepository,
     private val orchestrator: MangaTranslationOrchestrator,
     private val settingsRepository: SettingsRepository,

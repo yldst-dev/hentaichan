@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HentaiChan"
-include(":app")
+include(":app", ":shared", ":desktopApp")

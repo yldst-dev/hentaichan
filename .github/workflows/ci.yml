@@ -1,4 +1,4 @@
-name: Android CI
+name: CI
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
       - main
 
 jobs:
-  verify:
+  verify-android:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,7 +26,27 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit Tests, Lint, and Debug Build
+      - name: Run Shared Tests, Lint, and Android Debug Build
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+          ./gradlew :shared:desktopTest :app:lintDebug :app:assembleDebug --no-daemon
+
+  verify-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Desktop Tests and Build macOS App Bundle
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:desktopTest :desktopApp:test :desktopApp:createReleaseDistributable --no-daemon

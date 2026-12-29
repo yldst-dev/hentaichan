@@ -8,6 +8,7 @@
 -keep class dev.ffmpegkit.llama.** { *; }
 -keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.model.SavedExploreQuery { *; }
 -keep,allowobfuscation,allowshrinking class com.hentaichan.app.domain.model.SavedTagChip { *; }
+-keep class com.hentaichan.app.data.local.AppDatabase* { *; }
 -keepclassmembers class com.hentaichan.app.** {
     *** Companion;
     *** serializer();

@@ -5,23 +5,20 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import com.hentaichan.app.platform.PlatformFileRef
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
-import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hentaichan.app.data.importer.ExternalLibraryImporter
 import com.hentaichan.app.data.preferences.SettingsRepository
-import dagger.assisted.Assisted
-import dagger.assisted.AssistedInject
 
-@HiltWorker
-class ExternalImportWorker @AssistedInject constructor(
-    @Assisted appContext: Context,
-    @Assisted workerParams: WorkerParameters,
+class ExternalImportWorker(
+    appContext: Context,
+    workerParams: WorkerParameters,
     private val importer: ExternalLibraryImporter,
     private val settingsRepository: SettingsRepository,
 ) : CoroutineWorker(appContext, workerParams) {
@@ -36,8 +33,8 @@ class ExternalImportWorker @AssistedInject constructor(
         setForeground(createForegroundInfo("외부 라이브러리 가져오는 중", 0, rawUris.size, hideTitles))
 
         val outcome = when (mode) {
-            MODE_FOLDER -> importer.importMangaFromTreeUri(
-                treeUri = rawUris.first(),
+            MODE_FOLDER -> importer.importMangaFromTreeRef(
+                treeRef = PlatformFileRef(rawUris.first().toString()),
                 onProgress = { progress ->
                     val label = if (hideTitles) "폴더 가져오기" else progress.stage
                     setProgressAsync(workDataOf(KEY_STAGE to label, KEY_DONE to progress.completed, KEY_TOTAL to progress.total))
@@ -45,7 +42,7 @@ class ExternalImportWorker @AssistedInject constructor(
                 },
             )
             MODE_ARCHIVES -> importer.importMangaArchives(
-                uris = rawUris,
+                refs = rawUris.map { PlatformFileRef(it.toString()) },
                 onProgress = { progress ->
                     val label = if (hideTitles) "압축 파일 가져오기" else progress.stage
                     setProgressAsync(workDataOf(KEY_STAGE to label, KEY_DONE to progress.completed, KEY_TOTAL to progress.total))

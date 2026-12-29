@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
@@ -18,10 +17,7 @@ import com.hentaichan.app.data.remote.adapter.CatalogClient
 import com.hentaichan.app.data.remote.adapter.SignedUrlCache
 import com.hentaichan.app.data.remote.dto.GalleryTagDto
 import com.hentaichan.app.data.remote.network.BypassConfigProvider
-import com.hentaichan.app.data.remote.network.ImageOkHttpClient
 import com.hentaichan.app.domain.model.DownloadStatus
-import dagger.assisted.Assisted
-import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,17 +36,16 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-@HiltWorker
-class GalleryDownloadWorker @AssistedInject constructor(
-    @Assisted private val appContext: Context,
-    @Assisted workerParams: WorkerParameters,
+class GalleryDownloadWorker(
+    private val appContext: Context,
+    workerParams: WorkerParameters,
     private val catalogClient: CatalogClient,
     private val signedUrlCache: SignedUrlCache,
     private val offlineGalleryDao: OfflineGalleryDao,
     private val storageManager: OfflineStorageManager,
     private val settingsRepository: SettingsRepository,
     private val bypassConfigProvider: BypassConfigProvider,
-    @ImageOkHttpClient private val imageOkHttpClient: OkHttpClient,
+    private val imageOkHttpClient: OkHttpClient,
     private val json: Json,
 ) : CoroutineWorker(appContext, workerParams) {
 

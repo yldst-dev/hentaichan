@@ -2,24 +2,19 @@ package com.hentaichan.app
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.core.net.toUri
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,10 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,20 +44,24 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowMetricsCalculator
-import kotlin.math.roundToInt
-import com.hentaichan.app.data.preferences.SettingsRepository
-import com.hentaichan.app.data.update.AppUpdateChecker
-import com.hentaichan.app.data.update.AppUpdateInstaller
-import com.hentaichan.app.data.update.UpdateInstallState
-import com.hentaichan.app.domain.model.PrivacySettings
+import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.UpdateFeedParser
-import com.hentaichan.app.presentation.common.AppHaptics
+import com.hentaichan.app.platform.AndroidBiometricAuthenticator
+import com.hentaichan.app.platform.LocalBiometricAuthenticator
+import com.hentaichan.app.platform.LocalPlatformFilePicker
+import com.hentaichan.app.platform.LocalShortcutDispatcher
+import com.hentaichan.app.platform.ShortcutDispatcher
+import com.hentaichan.app.platform.UpdateInstallState
+import com.hentaichan.app.platform.calculateAndroidFoldPosture
+import com.hentaichan.app.platform.createAndroidAppHaptics
+import com.hentaichan.app.platform.rememberAndroidPlatformFilePicker
 import com.hentaichan.app.presentation.common.FoldPostureCalculator
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
@@ -74,24 +71,20 @@ import com.hentaichan.app.presentation.lock.AppLockOverlay
 import com.hentaichan.app.presentation.navigation.HentaiChanRootApp
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
-import com.hentaichan.app.presentation.viewer.VolumeKeyDispatcher
 import com.hentaichan.app.presentation.viewer.VolumeKeyEvent
-import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import javax.inject.Inject
+import java.io.File
+import kotlin.math.roundToInt
 
-@AndroidEntryPoint
 class MainActivity : FragmentActivity() {
 
-    @Inject
-    lateinit var settingsRepository: SettingsRepository
+    private val appContainer
+        get() = (application as HentaiChanApplication).appContainer
 
-    @Inject
-    lateinit var appUpdateChecker: AppUpdateChecker
-
-    @Inject
-    lateinit var volumeKeyDispatcher: VolumeKeyDispatcher
+    private val settingsRepository get() = appContainer.settingsRepository
+    private val appUpdateChecker get() = appContainer.appUpdateChecker
+    private val volumeKeyDispatcher get() = appContainer.volumeKeyDispatcher
 
     private val isUnlockedState = MutableStateFlow(false)
     private val isPrivacyCurtainState = MutableStateFlow(false)
@@ -105,6 +98,11 @@ class MainActivity : FragmentActivity() {
         extractDeepLinkGalleryId(intent)?.let { pendingDeepLinkGalleryId.value = it }
 
         setContent {
+            val container = remember { appContainer }
+            val shortcutDispatcher = remember { ShortcutDispatcher() }
+            val biometricAuthenticator = remember(this) { AndroidBiometricAuthenticator(this) }
+            val filePicker = rememberAndroidPlatformFilePicker()
+
             val privacySettings by settingsRepository.privacySettings
                 .collectAsStateWithLifecycle()
             val readerSettings by settingsRepository.readerSettings
@@ -121,7 +119,7 @@ class MainActivity : FragmentActivity() {
             val appScope = rememberCoroutineScope()
             val rootView = LocalView.current
             val appHaptics = remember(rootView, hapticsEnabled) {
-                AppHaptics(view = rootView, enabled = hapticsEnabled)
+                createAndroidAppHaptics(view = rootView, enabled = hapticsEnabled)
             }
             val configuration = LocalConfiguration.current
             val density = LocalDensity.current.density
@@ -148,7 +146,7 @@ class MainActivity : FragmentActivity() {
                 windowWidthDp,
                 windowHeightDp,
             ) {
-                FoldPostureCalculator.calculate(
+                calculateAndroidFoldPosture(
                     widthSizeClass = windowWidthSizeClass,
                     layoutInfo = windowLayoutInfo,
                     density = safeDensity,
@@ -166,6 +164,10 @@ class MainActivity : FragmentActivity() {
             }
 
             CompositionLocalProvider(
+                LocalAppContainer provides container,
+                LocalPlatformFilePicker provides filePicker,
+                LocalBiometricAuthenticator provides biometricAuthenticator,
+                LocalShortcutDispatcher provides shortcutDispatcher,
                 LocalFoldPosture provides foldPosture,
                 LocalAppHaptics provides appHaptics,
             ) {
@@ -185,8 +187,6 @@ class MainActivity : FragmentActivity() {
                         HentaiChanRootApp(
                             windowWidthSizeClass = windowWidthSizeClass,
                             isPrivacyModeActive = privacySettings.incognitoMode,
-                            deepLinkGalleryId = deepLinkGalleryId,
-                            onDeepLinkConsumed = { pendingDeepLinkGalleryId.value = null },
                             onTogglePrivacyMode = {
                                 val next = settingsRepository.toggleQuickPrivacyMode()
                                 applyFlagSecure(next || settingsRepository.privacySettings.value.flagSecureEnabled)
@@ -203,6 +203,8 @@ class MainActivity : FragmentActivity() {
                             },
                             loadInitialTabName = { settingsRepository.loadLastMainTab() },
                             onPersistTabName = { tabName -> settingsRepository.setLastMainTab(tabName) },
+                            deepLinkGalleryId = deepLinkGalleryId,
+                            onDeepLinkConsumed = { pendingDeepLinkGalleryId.value = null },
                         )
 
                         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
@@ -211,7 +213,6 @@ class MainActivity : FragmentActivity() {
                                 finish()
                             }
                             AppLockOverlay(
-                                activity = this@MainActivity,
                                 privacySettings = privacySettings,
                                 onLoadLockoutState = { settingsRepository.loadPinLockoutState() },
                                 onSaveLockoutState = { state -> settingsRepository.savePinLockoutState(state) },
@@ -236,12 +237,9 @@ class MainActivity : FragmentActivity() {
                                     installState = updateInstallState,
                                     onDownloadAndInstall = {
                                         appHaptics.confirm()
-                                        if (AppUpdateInstaller.isDirectApkUrl(update.release.downloadUrl)) {
+                                        if (appUpdateChecker.updateInstaller.isDirectInstallerUrl(update.release.downloadUrl)) {
                                             appScope.launch {
-                                                appUpdateChecker.downloadAndInstall(
-                                                    activityContext = this@MainActivity,
-                                                    release = update.release,
-                                                )
+                                                appUpdateChecker.downloadAndInstall(update.release)
                                             }
                                         } else {
                                             openVerifiedUpdateUrl(update.release.releasePageUrl)
@@ -250,11 +248,11 @@ class MainActivity : FragmentActivity() {
                                     },
                                     onOpenInstallPermission = {
                                         appHaptics.click()
-                                        appUpdateChecker.openInstallPermissionSettings(this@MainActivity)
+                                        appUpdateChecker.openInstallPermissionSettings()
                                     },
                                     onLaunchDownloadedApk = { apkFile ->
                                         appHaptics.confirm()
-                                        appUpdateChecker.launchDownloadedApk(this@MainActivity, apkFile)
+                                        appUpdateChecker.launchDownloadedInstaller(apkFile)
                                     },
                                     onSkip = {
                                         appHaptics.tick()
@@ -407,7 +405,7 @@ private fun AppUpdateDialog(
     installState: UpdateInstallState,
     onDownloadAndInstall: () -> Unit,
     onOpenInstallPermission: () -> Unit,
-    onLaunchDownloadedApk: (java.io.File) -> Unit,
+    onLaunchDownloadedApk: (File) -> Unit,
     onSkip: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -521,7 +519,7 @@ private fun AppUpdateDialog(
                             }
                         }
                         Button(
-                            onClick = { onLaunchDownloadedApk(installState.apkFile) },
+                            onClick = { onLaunchDownloadedApk(installState.installerFile) },
                             shape = ExpressiveShapeTokens.Pill,
                             elevation = ShadowlessDefaults.buttonElevation(),
                         ) {
@@ -552,12 +550,8 @@ private fun AppUpdateDialog(
         dismissButton = {
             if (!isDownloading) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onSkip) {
-                        Text("이 버전 건너뛰기")
-                    }
-                    TextButton(onClick = onDismiss) {
-                        Text("나중에")
-                    }
+                    TextButton(onClick = onSkip) { Text("이 버전 건너뛰기") }
+                    TextButton(onClick = onDismiss) { Text("나중에") }
                 }
             }
         },

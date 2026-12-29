@@ -1,4 +1,4 @@
-name: Release APK
+name: Release
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
+  build-android-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -33,7 +33,7 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > release-keystore.jks
           fi
 
-      - name: Run Unit Tests and Build Release APK
+      - name: Run Tests and Build Release APK
         env:
           RELEASE_KEYSTORE_PATH: release-keystore.jks
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -41,16 +41,68 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+          ./gradlew :shared:desktopTest :app:assembleRelease --no-daemon
+
+      - name: Stage Release APK
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-dist
+          cp app/build/outputs/apk/release/app-release.apk "release-dist/hentaichan-${TAG}-release.apk"
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: release-dist/*.apk
+
+  build-macos-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build macOS DMG Installer
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:desktopTest :desktopApp:test :desktopApp:packageReleaseDmg --no-daemon
+
+      - name: Stage macOS DMG
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          DMG_SRC=$(ls desktopApp/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
+          mkdir -p release-dist
+          cp "$DMG_SRC" "release-dist/hentaichan-${TAG}-macos-arm64.dmg"
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-dmg
+          path: release-dist/*.dmg
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [build-android-release, build-macos-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="hentaichan-${TAG}-release.apk"
-          cp "$APK_SRC" "$APK_OUT"
-          gh release create "$TAG" "$APK_OUT" --title "HentaiChan ${TAG}" --generate-notes || \
-            gh release upload "$TAG" "$APK_OUT" --clobber
+          gh release create "$TAG" release-artifacts/* --title "HentaiChan ${TAG}" --generate-notes || \
+            gh release upload "$TAG" release-artifacts/* --clobber
