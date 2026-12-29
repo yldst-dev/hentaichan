@@ -9,8 +9,10 @@ import androidx.room.Upsert
 import com.hentaichan.app.data.local.entity.BlacklistEntity
 import com.hentaichan.app.data.local.entity.BookmarkEntity
 import com.hentaichan.app.data.local.entity.BookmarkFolderEntity
+import com.hentaichan.app.data.local.entity.GalleryGlossaryEntity
 import com.hentaichan.app.data.local.entity.OfflineGalleryEntity
 import com.hentaichan.app.data.local.entity.OfflinePageEntity
+import com.hentaichan.app.data.local.entity.PageBookmarkEntity
 import com.hentaichan.app.data.local.entity.PageTranslationEntity
 import com.hentaichan.app.data.local.entity.ReadingHistoryEntity
 import com.hentaichan.app.data.local.entity.SearchHistoryEntity
@@ -27,6 +29,9 @@ interface BookmarkDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: BookmarkFolderEntity): Long
+
+    @Query("UPDATE bookmark_folders SET name = :name WHERE id = :folderId")
+    suspend fun renameFolder(folderId: Long, name: String)
 
     @Query("DELETE FROM bookmark_folders WHERE id = :folderId")
     suspend fun deleteFolder(folderId: Long)
@@ -91,8 +96,14 @@ interface HistoryDao {
     @Query("SELECT * FROM search_history ORDER BY updated_at_millis DESC LIMIT 20")
     fun observeSearchHistory(): Flow<List<SearchHistoryEntity>>
 
+    @Query("SELECT * FROM search_history ORDER BY updated_at_millis DESC LIMIT 50")
+    suspend fun getAllSearchHistory(): List<SearchHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSearchHistory(entity: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE query = :query")
+    suspend fun deleteSearchHistoryByQuery(query: String)
 
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
@@ -227,6 +238,9 @@ interface PageTranslationDao {
     @Query("DELETE FROM page_translations WHERE gallery_id = :galleryId AND page_index = :pageIndex")
     suspend fun deletePage(galleryId: Long, pageIndex: Int)
 
+    @Query("DELETE FROM page_translations WHERE gallery_id = :galleryId AND page_index = :pageIndex AND model_signature = :modelSignature")
+    suspend fun deletePageForSignature(galleryId: Long, pageIndex: Int, modelSignature: String)
+
     @Query("DELETE FROM page_translations WHERE gallery_id = :galleryId")
     suspend fun deleteGallery(galleryId: Long)
 
@@ -235,4 +249,40 @@ interface PageTranslationDao {
 
     @Query("SELECT COUNT(*) FROM page_translations")
     fun observeCount(): Flow<Int>
+}
+
+@Dao
+interface GalleryGlossaryDao {
+    @Query("SELECT * FROM gallery_glossaries WHERE gallery_id = :galleryId LIMIT 1")
+    fun observe(galleryId: Long): Flow<GalleryGlossaryEntity?>
+
+    @Query("SELECT * FROM gallery_glossaries WHERE gallery_id = :galleryId LIMIT 1")
+    suspend fun get(galleryId: Long): GalleryGlossaryEntity?
+
+    @Query("SELECT * FROM gallery_glossaries ORDER BY updated_at_millis DESC")
+    suspend fun getAll(): List<GalleryGlossaryEntity>
+
+    @Upsert
+    suspend fun upsert(entity: GalleryGlossaryEntity)
+
+    @Query("DELETE FROM gallery_glossaries WHERE gallery_id = :galleryId")
+    suspend fun delete(galleryId: Long)
+}
+
+@Dao
+interface PageBookmarkDao {
+    @Query("SELECT * FROM page_bookmarks WHERE gallery_id = :galleryId ORDER BY page_index ASC")
+    fun observeForGallery(galleryId: Long): Flow<List<PageBookmarkEntity>>
+
+    @Query("SELECT * FROM page_bookmarks ORDER BY created_at_millis DESC")
+    suspend fun getAll(): List<PageBookmarkEntity>
+
+    @Query("SELECT * FROM page_bookmarks WHERE gallery_id = :galleryId AND page_index = :pageIndex LIMIT 1")
+    suspend fun get(galleryId: Long, pageIndex: Int): PageBookmarkEntity?
+
+    @Upsert
+    suspend fun upsert(entity: PageBookmarkEntity)
+
+    @Query("DELETE FROM page_bookmarks WHERE gallery_id = :galleryId AND page_index = :pageIndex")
+    suspend fun delete(galleryId: Long, pageIndex: Int)
 }

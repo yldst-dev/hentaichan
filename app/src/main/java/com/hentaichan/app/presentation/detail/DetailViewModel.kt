@@ -3,6 +3,7 @@ package com.hentaichan.app.presentation.detail
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
@@ -49,6 +50,7 @@ data class DetailUiState(
     val undoBanner: PendingUndoBanner? = null,
     val selectedTagForMenu: GalleryTag? = null,
     val isBookmarkSheetOpen: Boolean = false,
+    val isIncognitoMode: Boolean = false,
     val errorMessage: String? = null,
 ) {
     val isBookmarked: Boolean
@@ -69,6 +71,8 @@ sealed interface DetailIntent {
     data class ToggleFolderBookmark(val folderId: Long) : DetailIntent
     data class CreateFolderAndBookmark(val name: String) : DetailIntent
     data object BookmarkArtist : DetailIntent
+    data class BookmarkTargetTag(val tag: GalleryTag) : DetailIntent
+    data object StartPreTranslate : DetailIntent
     data object ToggleDownload : DetailIntent
     data object DeleteDownload : DetailIntent
     data object UndoPendingDeletion : DetailIntent
@@ -85,6 +89,7 @@ class DetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val galleryRepository: GalleryRepository,
     private val libraryRepository: LibraryRepository,
+    private val settingsRepository: SettingsRepository,
     private val offlineStorageManager: OfflineStorageManager,
     private val pendingDeletionCoordinator: PendingDeletionCoordinator,
     private val searchSessionStore: SearchSessionStore,
@@ -102,6 +107,11 @@ class DetailViewModel @Inject constructor(
 
     init {
         observeLocalState()
+        viewModelScope.launch {
+            settingsRepository.privacySettings.collect { privacy ->
+                _uiState.update { it.copy(isIncognitoMode = privacy.incognitoMode) }
+            }
+        }
         if (initialGalleryId != 0L) {
             loadDetail(initialGalleryId)
         }
@@ -264,15 +274,32 @@ class DetailViewModel @Inject constructor(
             DetailIntent.BookmarkArtist -> {
                 val detail = _uiState.value.detail ?: return
                 val artistTag = detail.gallery.tags.firstOrNull { it.namespace == "artist" } ?: return
+                onIntent(DetailIntent.BookmarkTargetTag(artistTag))
+            }
+            is DetailIntent.BookmarkTargetTag -> {
+                val tag = intent.tag
+                val type = if (tag.namespace == "artist" || tag.namespace == "group") {
+                    BookmarkType.ARTIST
+                } else {
+                    BookmarkType.TAG
+                }
                 viewModelScope.launch {
                     val folderId = libraryRepository.ensureDefaultFolder()
                     libraryRepository.addTargetBookmark(
                         folderId = folderId,
-                        type = BookmarkType.ARTIST,
-                        targetKey = artistTag.canonical,
-                        title = artistTag.name,
+                        type = type,
+                        targetKey = tag.canonical,
+                        title = formatTagDisplay(tag),
                     )
-                    _effects.emit(DetailEffect.ShowMessage("작가 북마크 추가됨: ${artistTag.name}"))
+                    _effects.emit(DetailEffect.ShowMessage("북마크 추가됨: ${formatTagDisplay(tag)}"))
+                }
+            }
+            DetailIntent.StartPreTranslate -> {
+                if (currentId > 0L) {
+                    offlineStorageManager.enqueuePreTranslate(currentId)
+                    viewModelScope.launch {
+                        _effects.emit(DetailEffect.ShowMessage("전체 페이지 사전 번역을 백그라운드에서 시작합니다."))
+                    }
                 }
             }
             DetailIntent.ToggleDownload -> handleDownloadToggle(currentId)
@@ -312,7 +339,7 @@ class DetailViewModel @Inject constructor(
                     _effects.emit(DetailEffect.ShowMessage("이미 오프라인 저장이 완료된 작품입니다."))
                 }
                 else -> {
-                    offlineStorageManager.enqueueDownload(targetId)
+                    offlineStorageManager.enqueueDownload(targetId, _uiState.value.detail?.gallery)
                     _effects.emit(DetailEffect.ShowMessage("오프라인 다운로드를 시작합니다."))
                 }
             }

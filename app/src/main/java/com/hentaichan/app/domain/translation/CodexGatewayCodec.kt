@@ -170,6 +170,7 @@ object CodexGatewayCodec {
         userPrompt: String,
         base64Jpeg: String? = null,
         stream: Boolean = true,
+        enablePromptCache: Boolean = false,
     ): String {
         val obj = buildJsonObject {
             put("model", model.trim())
@@ -177,7 +178,19 @@ object CodexGatewayCodec {
                 if (systemPrompt.isNotBlank()) {
                     addJsonObject {
                         put("role", "system")
-                        put("content", systemPrompt)
+                        if (enablePromptCache) {
+                            putJsonArray("content") {
+                                addJsonObject {
+                                    put("type", "text")
+                                    put("text", systemPrompt)
+                                    putJsonObject("cache_control") {
+                                        put("type", "ephemeral")
+                                    }
+                                }
+                            }
+                        } else {
+                            put("content", systemPrompt)
+                        }
                     }
                 }
                 addJsonObject {

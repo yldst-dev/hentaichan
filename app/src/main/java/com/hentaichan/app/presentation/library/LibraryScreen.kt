@@ -45,13 +45,16 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -59,6 +62,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -134,9 +139,21 @@ fun LibraryScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val haptics = LocalAppHaptics.current
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var editingFolder by remember { mutableStateOf<BookmarkFolder?>(null) }
     var showImportSheet by remember { mutableStateOf(false) }
     var folderPickerPurpose by remember { mutableStateOf<FolderPickerPurpose?>(null) }
+    var pendingCbzExport by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
     val columns = if (LocalFoldPosture.current.supportsTwoPane) 2 else 1
+
+    val exportCbzLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip"),
+    ) { uri ->
+        val req = pendingCbzExport
+        pendingCbzExport = null
+        if (uri != null && req != null) {
+            viewModel.onIntent(LibraryIntent.ExportDownloadCbz(req.first, uri, req.second))
+        }
+    }
 
     val externalBookmarkLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -319,7 +336,51 @@ fun LibraryScreen(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
-            Spacer(Modifier.height(12.dp))
+            if (!uiState.isSelectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = { viewModel.onIntent(LibraryIntent.SearchQueryChanged(it)) },
+                        placeholder = { Text("라이브러리 내 검색", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.onIntent(LibraryIntent.SearchQueryChanged("")) }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "검색어 지우기", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = ExpressiveShapeTokens.Pill,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) {
+                    items(LibrarySortOrder.entries, key = { it.name }) { order ->
+                        FilterChip(
+                            selected = uiState.sortOrder == order,
+                            onClick = {
+                                haptics.tick()
+                                viewModel.onIntent(LibraryIntent.SelectSortOrder(order))
+                            },
+                            label = { Text(order.label) },
+                            shape = ExpressiveShapeTokens.Pill,
+                        )
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
 
             when (uiState.selectedTab) {
                 LibraryTab.BOOKMARKS -> BookmarksSection(
@@ -327,6 +388,7 @@ fun LibraryScreen(
                     columns = columns,
                     onIntent = viewModel::onIntent,
                     onOpenDetail = onOpenDetail,
+                    onManageFolder = { editingFolder = it },
                 )
                 LibraryTab.HISTORY -> HistorySection(
                     uiState = uiState,
@@ -338,7 +400,14 @@ fun LibraryScreen(
                     uiState = uiState,
                     columns = columns,
                     onIntent = viewModel::onIntent,
+                    onOpenDetail = onOpenDetail,
                     onOpenReader = onOpenReader,
+                    onRequestExportCbz = { galleryId, title, includeTrans ->
+                        pendingCbzExport = galleryId to includeTrans
+                        val suffix = if (includeTrans) "_translated.cbz" else ".cbz"
+                        val safeName = title.replace(Regex("[^A-Za-z0-9가-힣._-]"), "_").take(36).ifBlank { "gallery_$galleryId" }
+                        exportCbzLauncher.launch("$safeName$suffix")
+                    },
                 )
                 LibraryTab.BLACKLIST -> BlacklistSection(
                     uiState = uiState,
@@ -457,6 +526,54 @@ fun LibraryScreen(
             onPickMangaArchives = {
                 showImportSheet = false
                 externalArchiveLauncher.launch(arrayOf("application/zip", "application/vnd.comicbook+zip", "*/*"))
+            },
+        )
+    }
+
+    editingFolder?.let { folder ->
+        var renamed by remember(folder.id) { mutableStateOf(folder.name) }
+        AlertDialog(
+            onDismissRequest = { editingFolder = null },
+            tonalElevation = 0.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("북마크 폴더 관리") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renamed,
+                        onValueChange = { renamed = it.take(64) },
+                        label = { Text("폴더 이름") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (uiState.folders.size > 1) {
+                        TextButton(
+                            onClick = {
+                                haptics.reject()
+                                viewModel.onIntent(LibraryIntent.DeleteFolder(folder.id))
+                                editingFolder = null
+                            },
+                        ) {
+                            Text("이 폴더 삭제 (안의 북마크 포함)", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renamed.isNotBlank()) {
+                            haptics.confirm()
+                            viewModel.onIntent(LibraryIntent.RenameFolder(folder.id, renamed))
+                            editingFolder = null
+                        }
+                    },
+                ) {
+                    Text("이름 저장")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingFolder = null }) { Text("닫기") }
             },
         )
     }
@@ -946,6 +1063,7 @@ private fun BookmarksSection(
     columns: Int,
     onIntent: (LibraryIntent) -> Unit,
     onOpenDetail: (Long) -> Unit,
+    onManageFolder: (BookmarkFolder) -> Unit,
 ) {
     val haptics = LocalAppHaptics.current
     val visibleBookmarks = uiState.visibleBookmarks
@@ -968,13 +1086,28 @@ private fun BookmarksSection(
                 )
             }
             items(uiState.folders, key = { it.id }) { folder ->
+                val count = uiState.bookmarkCountByFolder[folder.id] ?: 0
+                val isSelected = uiState.selectedFolderId == folder.id
                 FilterChip(
-                    selected = uiState.selectedFolderId == folder.id,
+                    selected = isSelected,
                     onClick = {
-                        if (uiState.selectedFolderId != folder.id) haptics.tick()
+                        if (!isSelected) haptics.tick()
                         onIntent(LibraryIntent.SelectFolder(folder.id))
                     },
-                    label = { Text(folder.name) },
+                    label = { Text("${folder.name} ($count)") },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "폴더 관리",
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .clickable { onManageFolder(folder) },
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     shape = ExpressiveShapeTokens.Pill,
                 )
             }
@@ -1093,9 +1226,10 @@ private fun HistorySection(
     onOpenReader: (Long, Int) -> Unit,
 ) {
     val haptics = LocalAppHaptics.current
+    val visibleHistory = uiState.visibleHistory
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (uiState.history.isNotEmpty() && !uiState.isSelectionMode) {
+        if (visibleHistory.isNotEmpty() && !uiState.isSelectionMode) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1107,7 +1241,7 @@ private fun HistorySection(
                 }
             }
         }
-        if (uiState.history.isEmpty()) {
+        if (visibleHistory.isEmpty()) {
             ExpressiveEmptyState(
                 icon = Icons.Rounded.History,
                 title = "읽기 기록이 없습니다",
@@ -1120,7 +1254,7 @@ private fun HistorySection(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                gridItems(uiState.history, key = { it.galleryId }) { item ->
+                gridItems(visibleHistory, key = { it.galleryId }) { item ->
                     val isSelected = item.galleryId in uiState.selectedIds
                     val cardColor by animateColorAsState(
                         targetValue = if (isSelected) {
@@ -1210,11 +1344,14 @@ private fun DownloadsSection(
     uiState: LibraryUiState,
     columns: Int,
     onIntent: (LibraryIntent) -> Unit,
+    onOpenDetail: (Long) -> Unit,
     onOpenReader: (Long, Int) -> Unit,
+    onRequestExportCbz: (galleryId: Long, title: String, includeTranslations: Boolean) -> Unit,
 ) {
     val haptics = LocalAppHaptics.current
+    val visibleDownloads = uiState.visibleDownloads
 
-    if (uiState.downloads.isEmpty()) {
+    if (visibleDownloads.isEmpty()) {
         ExpressiveEmptyState(
             icon = Icons.Rounded.DownloadDone,
             title = "오프라인 작품이 없습니다",
@@ -1229,10 +1366,12 @@ private fun DownloadsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        gridItems(uiState.downloads, key = { it.galleryId }) { item ->
+        gridItems(visibleDownloads, key = { it.galleryId }) { item ->
             val coverUri = remember(item.coverPath) {
                 item.coverPath.takeIf { it.isNotBlank() }?.let { Uri.fromFile(File(it)).toString() }
             }
+            val resumePage = uiState.lastReadPageByGallery[item.galleryId] ?: 0
+            var menuExpanded by remember(item.galleryId) { mutableStateOf(false) }
             val isSelected = item.galleryId in uiState.selectedIds
             val cardColor by animateColorAsState(
                 targetValue = if (isSelected) {
@@ -1258,7 +1397,7 @@ private fun DownloadsSection(
                                 haptics.toggle(!isSelected)
                                 onIntent(LibraryIntent.ToggleSelection(item.galleryId))
                             } else if (item.status == DownloadStatus.COMPLETED) {
-                                onOpenReader(item.galleryId, 0)
+                                onOpenReader(item.galleryId, resumePage)
                             }
                         },
                         onLongClick = {
@@ -1292,8 +1431,9 @@ private fun DownloadsSection(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val resumeSuffix = if (resumePage > 0) " · p.${resumePage + 1}" else ""
                             Text(
-                                text = "${item.status.koreanLabel()} · ${item.downloadedPages}/${item.fileCount}P",
+                                text = "${item.status.koreanLabel()} · ${item.downloadedPages}/${item.fileCount}P$resumeSuffix",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1314,8 +1454,52 @@ private fun DownloadsSection(
                                 }
                                 DownloadStatus.COMPLETED -> Unit
                             }
-                            IconButton(onClick = { onIntent(LibraryIntent.DeleteDownload(item.galleryId)) }) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "삭제")
+                            Box {
+                                IconButton(onClick = { menuExpanded = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "더보기")
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("작품 상세 보기") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenDetail(item.galleryId)
+                                        },
+                                    )
+                                    if (item.status == DownloadStatus.COMPLETED) {
+                                        DropdownMenuItem(
+                                            text = { Text("전체 페이지 사전 번역") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onIntent(LibraryIntent.PreTranslateDownload(item.galleryId))
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("원본 CBZ 내보내기") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onRequestExportCbz(item.galleryId, item.title, false)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("번역본 CBZ 내보내기") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onRequestExportCbz(item.galleryId, item.title, true)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("삭제", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onIntent(LibraryIntent.DeleteDownload(item.galleryId))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1401,7 +1585,8 @@ private fun BlacklistSection(
             }
         }
 
-        if (uiState.blacklist.isEmpty()) {
+        val visibleBlacklist = uiState.visibleBlacklist
+        if (visibleBlacklist.isEmpty()) {
             ExpressiveEmptyState(
                 icon = Icons.Rounded.Block,
                 title = "차단 목록이 비어 있습니다",
@@ -1414,7 +1599,7 @@ private fun BlacklistSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                gridItems(uiState.blacklist, key = { it.id }) { entry ->
+                gridItems(visibleBlacklist, key = { it.id }) { entry ->
                     val isSelected = entry.id in uiState.selectedIds
                     val cardColor by animateColorAsState(
                         targetValue = if (isSelected) {

@@ -53,6 +53,7 @@ class CodexGatewayTranslator @Inject constructor(
         systemPrompt: String,
         userPrompt: String,
         sheetJpegBytes: ByteArray,
+        extraHeaders: Map<String, String>,
         onPartialText: (String) -> Unit,
     ): LlmTranslationOutput = withContext(Dispatchers.IO) {
         val base64Jpeg = Base64.getEncoder().encodeToString(sheetJpegBytes)
@@ -64,6 +65,7 @@ class CodexGatewayTranslator @Inject constructor(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             base64Jpeg = base64Jpeg,
+            extraHeaders = extraHeaders,
             onPartialText = onPartialText,
         )
     }
@@ -73,6 +75,7 @@ class CodexGatewayTranslator @Inject constructor(
         apiKey: String,
         model: String,
         wireApi: CodexWireApi,
+        extraHeaders: Map<String, String>,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val start = System.currentTimeMillis()
@@ -84,6 +87,7 @@ class CodexGatewayTranslator @Inject constructor(
                 systemPrompt = "Reply with OK only.",
                 userPrompt = "OK",
                 base64Jpeg = null,
+                extraHeaders = extraHeaders,
                 onPartialText = {},
             )
             val elapsed = System.currentTimeMillis() - start
@@ -95,6 +99,7 @@ class CodexGatewayTranslator @Inject constructor(
         gatewayUrl: String,
         apiKey: String,
         requireVision: Boolean,
+        extraHeaders: Map<String, String>,
     ): Result<List<CodexModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = gatewayUrl.trim()
@@ -110,6 +115,9 @@ class CodexGatewayTranslator @Inject constructor(
                 requestBuilder
                     .header("HTTP-Referer", OPENROUTER_REFERER)
                     .header("X-Title", OPENROUTER_TITLE)
+            }
+            for ((k, v) in extraHeaders) {
+                if (k.isNotBlank() && v.isNotBlank()) requestBuilder.header(k, v)
             }
             val trimmedKey = apiKey.trim()
             if (trimmedKey.isNotEmpty()) {
@@ -139,6 +147,7 @@ class CodexGatewayTranslator @Inject constructor(
         systemPrompt: String,
         userPrompt: String,
         base64Jpeg: String?,
+        extraHeaders: Map<String, String>,
         onPartialText: (String) -> Unit,
     ): LlmTranslationOutput {
         val cleanUrl = gatewayUrl.trim()
@@ -165,6 +174,7 @@ class CodexGatewayTranslator @Inject constructor(
                 userPrompt = userPrompt,
                 base64Jpeg = base64Jpeg,
                 includeReasoningEffort = CodexGatewayCodec.isReasoningModel(cleanModel),
+                extraHeaders = extraHeaders,
                 onPartialText = onPartialText,
             )
         } catch (e: GatewayHttpException) {
@@ -178,6 +188,7 @@ class CodexGatewayTranslator @Inject constructor(
                     userPrompt = userPrompt,
                     base64Jpeg = base64Jpeg,
                     includeReasoningEffort = false,
+                    extraHeaders = extraHeaders,
                     onPartialText = onPartialText,
                 )
             }
@@ -191,6 +202,7 @@ class CodexGatewayTranslator @Inject constructor(
                     userPrompt = userPrompt,
                     base64Jpeg = base64Jpeg,
                     includeReasoningEffort = false,
+                    extraHeaders = extraHeaders,
                     onPartialText = onPartialText,
                 )
             }
@@ -208,9 +220,11 @@ class CodexGatewayTranslator @Inject constructor(
         userPrompt: String,
         base64Jpeg: String?,
         includeReasoningEffort: Boolean,
+        extraHeaders: Map<String, String>,
         onPartialText: (String) -> Unit,
     ): LlmTranslationOutput {
         val endpoint = CodexGatewayCodec.resolveEndpointUrl(gatewayUrl, wireApi)
+        val openRouter = isOpenRouterUrl(gatewayUrl)
         val payloadJson = when (wireApi) {
             CodexWireApi.RESPONSES -> CodexGatewayCodec.buildResponsesPayload(
                 model = model,
@@ -226,6 +240,7 @@ class CodexGatewayTranslator @Inject constructor(
                 userPrompt = userPrompt,
                 base64Jpeg = base64Jpeg,
                 stream = true,
+                enablePromptCache = openRouter && systemPrompt.length >= 256,
             )
         }
 
@@ -235,10 +250,13 @@ class CodexGatewayTranslator @Inject constructor(
             .header("Content-Type", "application/json")
             .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
 
-        if (isOpenRouterUrl(gatewayUrl)) {
+        if (openRouter) {
             requestBuilder
                 .header("HTTP-Referer", OPENROUTER_REFERER)
                 .header("X-Title", OPENROUTER_TITLE)
+        }
+        for ((k, v) in extraHeaders) {
+            if (k.isNotBlank() && v.isNotBlank()) requestBuilder.header(k, v)
         }
 
         val trimmedKey = apiKey.trim()

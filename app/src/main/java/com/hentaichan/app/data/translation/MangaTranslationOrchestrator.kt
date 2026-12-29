@@ -3,11 +3,15 @@ package com.hentaichan.app.data.translation
 import android.content.Context
 import android.graphics.Bitmap
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.request.transformations
+import coil3.size.Precision
+import coil3.size.Size
 import coil3.toBitmap
+import com.hentaichan.app.data.local.dao.GalleryGlossaryDao
 import com.hentaichan.app.data.local.dao.PageTranslationDao
 import com.hentaichan.app.data.local.entity.PageTranslationEntity
 import com.hentaichan.app.data.preferences.SettingsRepository
@@ -26,6 +30,7 @@ import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.translation.MangaOcrEngine
 import com.hentaichan.app.domain.translation.MangaTranslationPromptCodec
 import com.hentaichan.app.domain.translation.PageTranslationResult
+import com.hentaichan.app.domain.translation.ParsedBubbleTranslation
 import com.hentaichan.app.domain.translation.ReadingDirection
 import com.hentaichan.app.domain.translation.TranslatedBubbleBlock
 import com.hentaichan.app.domain.translation.TranslationBackendMode
@@ -57,6 +62,7 @@ class MangaTranslationOrchestrator @Inject constructor(
     private val visionBubbleTranslator: VisionBubbleTranslator,
     private val embeddedCodexGatewayServer: EmbeddedCodexGatewayServer,
     private val pageTranslationDao: PageTranslationDao,
+    private val galleryGlossaryDao: GalleryGlossaryDao,
     private val settingsRepository: SettingsRepository,
     private val json: Json,
 ) {
@@ -67,6 +73,10 @@ class MangaTranslationOrchestrator @Inject constructor(
 
     suspend fun clearCache() = withContext(Dispatchers.IO) {
         pageTranslationDao.clearAll()
+    }
+
+    fun stopEmbeddedGateway() {
+        embeddedCodexGatewayServer.stop()
     }
 
     suspend fun testCodexGatewayConnection(
@@ -94,6 +104,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             apiKey = resolvedKey,
             model = model,
             wireApi = resolvedWireApi,
+            extraHeaders = extraHeadersFor(gatewaySource),
         )
     }
 
@@ -119,6 +130,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             gatewayUrl = resolvedUrl,
             apiKey = resolvedKey,
             requireVision = requireVision,
+            extraHeaders = extraHeadersFor(gatewaySource),
         )
     }
 
@@ -162,6 +174,128 @@ class MangaTranslationOrchestrator @Inject constructor(
         )
     }
 
+    suspend fun updateCachedBubbleText(
+        galleryId: Long,
+        pageIndex: Int,
+        autoCrop: Boolean,
+        bubbleId: Int,
+        newTranslatedText: String,
+    ): PageTranslationResult? = withContext(Dispatchers.IO) {
+        val existing = getCachedTranslation(galleryId, pageIndex, autoCrop) ?: return@withContext null
+        val trimmed = newTranslatedText.trim()
+        val updatedBlocks = if (trimmed.isEmpty()) {
+            existing.blocks.filterNot { it.id == bubbleId }
+        } else {
+            existing.blocks.map { block ->
+                if (block.id == bubbleId) block.copy(translatedText = trimmed) else block
+            }
+        }
+        val updated = existing.copy(blocks = updatedBlocks, fromCache = false)
+        saveToCache(updated)
+        updated
+    }
+
+    suspend fun retranslateSingleBubble(
+        galleryId: Long,
+        page: GalleryPage,
+        autoCrop: Boolean,
+        currentResult: PageTranslationResult,
+        bubble: TranslatedBubbleBlock,
+        tagHintsKorean: List<String>,
+        customHint: String = "",
+    ): Result<PageTranslationResult> = withContext(Dispatchers.Default) {
+        runCatching {
+            val settings = settingsRepository.localTranslationSettings.first()
+            val glossary = loadGlossary(galleryId)
+            val combinedSuffix = listOf(settings.customPromptSuffix.trim(), customHint.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            val newTranslated = if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+                val pageBitmap = loadSoftwareBitmap(page, autoCrop)
+                    ?: error("페이지 이미지를 불러오지 못했습니다.")
+                val chunk = try {
+                    val detected = DetectedBubble(
+                        id = bubble.id,
+                        left = bubble.left * pageBitmap.width,
+                        top = bubble.top * pageBitmap.height,
+                        right = bubble.right * pageBitmap.width,
+                        bottom = bubble.bottom * pageBitmap.height,
+                        balloonLeft = bubble.balloonLeft?.times(pageBitmap.width),
+                        balloonTop = bubble.balloonTop?.times(pageBitmap.height),
+                        balloonRight = bubble.balloonRight?.times(pageBitmap.width),
+                        balloonBottom = bubble.balloonBottom?.times(pageBitmap.height),
+                        isFreeText = bubble.isFreeText,
+                        confidence = 1f,
+                    )
+                    BubbleContactSheetBuilder.buildChunks(pageBitmap, listOf(detected)).firstOrNull()
+                        ?: error("말풍선 이미지를 자르지 못했습니다.")
+                } finally {
+                    if (!pageBitmap.isRecycled) pageBitmap.recycle()
+                }
+                val (resolvedUrl, resolvedKey, resolvedWireApi) = resolveVisionEndpoint(settings)
+                val systemPrompt = MangaTranslationPromptCodec.buildVisionSystemPrompt(
+                    tone = settings.translationTone,
+                    customPromptSuffix = combinedSuffix,
+                    glossary = glossary,
+                )
+                val userPrompt = MangaTranslationPromptCodec.buildVisionBubbleUserPrompt(
+                    bubbleIds = listOf(bubble.id),
+                    tagHintsKorean = tagHintsKorean,
+                    previousPageContext = emptyList(),
+                )
+                val output = visionBubbleTranslator.translateBubbleSheet(
+                    gatewayUrl = resolvedUrl,
+                    apiKey = resolvedKey,
+                    model = settings.activeVisionModel,
+                    wireApi = resolvedWireApi,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    sheetJpegBytes = chunk.jpegBytes,
+                    extraHeaders = extraHeadersFor(settings.codexGatewaySource),
+                )
+                MangaTranslationPromptCodec.parseBatchRichResponse(output.text, listOf(bubble.id))[bubble.id]
+                    ?: error("재번역 응답을 해석하지 못했습니다.")
+            } else {
+                val sourceText = bubble.originalText.ifBlank { error("원문 텍스트가 없어 온디바이스 재번역을 수행할 수 없습니다.") }
+                val modelPath = modelManager.llmModelFile(settings).absolutePath
+                val systemPrompt = MangaTranslationPromptCodec.buildSystemPrompt(
+                    tone = settings.translationTone,
+                    customPromptSuffix = combinedSuffix,
+                    glossary = glossary,
+                )
+                val userPrompt = MangaTranslationPromptCodec.buildUserPrompt(
+                    bubbles = listOf(bubble.id to sourceText),
+                    tagHintsKorean = tagHintsKorean,
+                    disableThinking = "qwen" in modelPath.lowercase(),
+                )
+                val output = llmEngine.translateBatch(
+                    modelPath = modelPath,
+                    accelerationMode = settings.accelerationMode,
+                    threads = settings.threadCount,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    maxTokens = 160,
+                )
+                MangaTranslationPromptCodec.parseBatchRichResponse(output.text, listOf(bubble.id))[bubble.id]
+                    ?: error("재번역 응답을 해석하지 못했습니다.")
+            }
+
+            val updatedBlocks = currentResult.blocks.map { item ->
+                if (item.id == bubble.id) {
+                    item.copy(
+                        translatedText = newTranslated.translated,
+                        originalText = newTranslated.original.ifBlank { item.originalText },
+                    )
+                } else {
+                    item
+                }
+            }
+            val updated = currentResult.copy(blocks = updatedBlocks, fromCache = false)
+            saveToCache(updated)
+            updated
+        }
+    }
+
     suspend fun translatePage(
         galleryId: Long,
         page: GalleryPage,
@@ -183,7 +317,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             getCachedTranslation(galleryId, page.index, autoCrop)?.let { return@withContext it }
         } else {
             withContext(Dispatchers.IO) {
-                pageTranslationDao.deletePage(galleryId, page.index)
+                pageTranslationDao.deletePageForSignature(galleryId, page.index, signature)
             }
         }
 
@@ -200,6 +334,8 @@ class MangaTranslationOrchestrator @Inject constructor(
             }
         }
 
+        val glossary = loadGlossary(galleryId)
+
         if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
             return@withContext translatePageViaCodexVision(
                 galleryId = galleryId,
@@ -208,6 +344,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                 autoCrop = autoCrop,
                 tagHintsKorean = tagHintsKorean,
                 previousPageLines = previousPageLines,
+                glossary = glossary,
                 settings = settings,
                 signature = signature,
                 onStageChanged = onStageChanged,
@@ -227,9 +364,15 @@ class MangaTranslationOrchestrator @Inject constructor(
             val pageBitmap = loadSoftwareBitmap(page, autoCrop)
                 ?: error("번역할 페이지 이미지를 불러오지 못했습니다.")
 
+            val pageW: Float
+            val pageH: Float
+            val recognized = ArrayList<Pair<Int, String>>()
+            val bubbleById = LinkedHashMap<Int, DetectedBubble>()
+            val paletteById = HashMap<Int, BubbleColorPalette>()
+
             try {
-                val pageW = pageBitmap.width.toFloat().coerceAtLeast(1f)
-                val pageH = pageBitmap.height.toFloat().coerceAtLeast(1f)
+                pageW = pageBitmap.width.toFloat().coerceAtLeast(1f)
+                pageH = pageBitmap.height.toFloat().coerceAtLeast(1f)
                 val direction = when (readMode) {
                     ReadMode.VERTICAL -> ReadingDirection.WEBTOON_VERTICAL
                     ReadMode.LTR -> ReadingDirection.COMIC_LTR
@@ -262,9 +405,6 @@ class MangaTranslationOrchestrator @Inject constructor(
                 onStageChanged("글자 인식 중 (${bubbles.size}개)")
                 val ocrModelPath = modelManager.ocrModelFile().absolutePath
                 val ocrVocabPath = modelManager.ocrVocabFile().absolutePath
-                val recognized = ArrayList<Pair<Int, String>>(bubbles.size)
-                val bubbleById = LinkedHashMap<Int, DetectedBubble>(bubbles.size)
-                val paletteById = HashMap<Int, BubbleColorPalette>(bubbles.size)
 
                 for (bubble in bubbles) {
                     coroutineContext.ensureActive()
@@ -288,48 +428,59 @@ class MangaTranslationOrchestrator @Inject constructor(
                         paletteById[bubble.id] = BubbleColorSampler.sample(pageBitmap, bubble)
                     }
                 }
+            } finally {
+                if (!pageBitmap.isRecycled) {
+                    pageBitmap.recycle()
+                }
+            }
 
-                if (recognized.isEmpty()) {
-                    val emptyResult = PageTranslationResult(
-                        galleryId = galleryId,
-                        pageIndex = page.index,
-                        modelSignature = signature,
-                        blocks = emptyList(),
-                        elapsedMs = System.currentTimeMillis() - startMs,
-                        fromCache = false,
+            if (recognized.isEmpty()) {
+                val emptyResult = PageTranslationResult(
+                    galleryId = galleryId,
+                    pageIndex = page.index,
+                    modelSignature = signature,
+                    blocks = emptyList(),
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    fromCache = false,
+                )
+                saveToCache(emptyResult)
+                return@withLock emptyResult
+            }
+
+            val expectedIds = recognized.map { it.first }
+            fun buildBlocks(translatedMap: Map<Int, String>): List<TranslatedBubbleBlock> {
+                return recognized.mapNotNull { (id, originalText) ->
+                    val bubble = bubbleById[id] ?: return@mapNotNull null
+                    val translated = translatedMap[id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val palette = paletteById[id] ?: BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
+                    TranslatedBubbleBlock(
+                        id = id,
+                        left = (bubble.left / pageW).coerceIn(0f, 1f),
+                        top = (bubble.top / pageH).coerceIn(0f, 1f),
+                        right = (bubble.right / pageW).coerceIn(0f, 1f),
+                        bottom = (bubble.bottom / pageH).coerceIn(0f, 1f),
+                        balloonLeft = bubble.balloonLeft?.let { (it / pageW).coerceIn(0f, 1f) },
+                        balloonTop = bubble.balloonTop?.let { (it / pageH).coerceIn(0f, 1f) },
+                        balloonRight = bubble.balloonRight?.let { (it / pageW).coerceIn(0f, 1f) },
+                        balloonBottom = bubble.balloonBottom?.let { (it / pageH).coerceIn(0f, 1f) },
+                        isFreeText = bubble.isFreeText,
+                        originalText = originalText,
+                        translatedText = translated,
+                        backgroundColorArgb = palette.backgroundColorArgb,
+                        textColorArgb = palette.textColorArgb,
                     )
-                    saveToCache(emptyResult)
-                    return@withLock emptyResult
                 }
+            }
 
-                val expectedIds = recognized.map { it.first }
-                fun buildBlocks(translatedMap: Map<Int, String>): List<TranslatedBubbleBlock> {
-                    return recognized.mapNotNull { (id, originalText) ->
-                        val bubble = bubbleById[id] ?: return@mapNotNull null
-                        val translated = translatedMap[id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        val palette = paletteById[id] ?: BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
-                        TranslatedBubbleBlock(
-                            id = id,
-                            left = (bubble.left / pageW).coerceIn(0f, 1f),
-                            top = (bubble.top / pageH).coerceIn(0f, 1f),
-                            right = (bubble.right / pageW).coerceIn(0f, 1f),
-                            bottom = (bubble.bottom / pageH).coerceIn(0f, 1f),
-                            balloonLeft = bubble.balloonLeft?.let { (it / pageW).coerceIn(0f, 1f) },
-                            balloonTop = bubble.balloonTop?.let { (it / pageH).coerceIn(0f, 1f) },
-                            balloonRight = bubble.balloonRight?.let { (it / pageW).coerceIn(0f, 1f) },
-                            balloonBottom = bubble.balloonBottom?.let { (it / pageH).coerceIn(0f, 1f) },
-                            isFreeText = bubble.isFreeText,
-                            originalText = originalText,
-                            translatedText = translated,
-                            backgroundColorArgb = palette.backgroundColorArgb,
-                            textColorArgb = palette.textColorArgb,
-                        )
-                    }
-                }
-
+            try {
                 onStageChanged("가속 번역 중 (0/${recognized.size})")
                 val modelPath = modelManager.llmModelFile(settings).absolutePath
                 val isQwenModel = "qwen" in modelPath.lowercase()
+                val systemPrompt = MangaTranslationPromptCodec.buildSystemPrompt(
+                    tone = settings.translationTone,
+                    customPromptSuffix = settings.customPromptSuffix,
+                    glossary = glossary,
+                )
                 val prompt = MangaTranslationPromptCodec.buildUserPrompt(
                     bubbles = recognized,
                     tagHintsKorean = tagHintsKorean,
@@ -343,7 +494,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                     modelPath = modelPath,
                     accelerationMode = settings.accelerationMode,
                     threads = settings.threadCount,
-                    systemPrompt = MangaTranslationPromptCodec.systemPrompt,
+                    systemPrompt = systemPrompt,
                     userPrompt = prompt,
                     maxTokens = maxTokens,
                     onPartialText = { partialRaw ->
@@ -380,10 +531,6 @@ class MangaTranslationOrchestrator @Inject constructor(
                 result
             } catch (cancel: CancellationException) {
                 throw cancel
-            } finally {
-                if (!pageBitmap.isRecycled) {
-                    pageBitmap.recycle()
-                }
             }
         }
     }
@@ -395,6 +542,7 @@ class MangaTranslationOrchestrator @Inject constructor(
         autoCrop: Boolean,
         tagHintsKorean: List<String>,
         previousPageLines: List<String>,
+        glossary: Map<String, String>,
         settings: LocalTranslationSettings,
         signature: String,
         onStageChanged: (String) -> Unit,
@@ -457,9 +605,10 @@ class MangaTranslationOrchestrator @Inject constructor(
             return emptyResult
         }
 
-        fun buildBlocks(translatedMap: Map<Int, String>): List<TranslatedBubbleBlock> {
+        fun buildBlocks(translatedMap: Map<Int, ParsedBubbleTranslation>): List<TranslatedBubbleBlock> {
             return prepared.bubbles.mapNotNull { bubble ->
-                val translated = translatedMap[bubble.id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val parsed = translatedMap[bubble.id] ?: return@mapNotNull null
+                val translated = parsed.translated.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val palette = prepared.paletteById[bubble.id]
                     ?: BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
                 TranslatedBubbleBlock(
@@ -473,7 +622,7 @@ class MangaTranslationOrchestrator @Inject constructor(
                     balloonRight = bubble.balloonRight?.let { (it / prepared.pageW).coerceIn(0f, 1f) },
                     balloonBottom = bubble.balloonBottom?.let { (it / prepared.pageH).coerceIn(0f, 1f) },
                     isFreeText = bubble.isFreeText,
-                    originalText = "",
+                    originalText = parsed.original,
                     translatedText = translated,
                     backgroundColorArgb = palette.backgroundColorArgb,
                     textColorArgb = palette.textColorArgb,
@@ -481,23 +630,20 @@ class MangaTranslationOrchestrator @Inject constructor(
             }
         }
 
-        val mergedTranslated = LinkedHashMap<Int, String>(prepared.bubbles.size)
+        val mergedTranslated = LinkedHashMap<Int, ParsedBubbleTranslation>(prepared.bubbles.size)
         val activeModel = settings.activeVisionModel
         val providerTitle = if (settings.codexGatewaySource == CodexGatewaySource.OPENROUTER) "OpenRouter" else "Codex"
         var backendLabel = "$providerTitle ($activeModel)"
         var sawExplicitEmptyJson = false
         var lastPartialCount = 0
 
-        val (resolvedGatewayUrl, resolvedApiKey, resolvedWireApi) =
-            when (settings.codexGatewaySource) {
-                CodexGatewaySource.EMBEDDED -> Triple(embeddedCodexGatewayServer.ensureStarted(), "", CodexWireApi.RESPONSES)
-                CodexGatewaySource.OPENROUTER -> Triple(
-                    CodexAuthCodec.OPENROUTER_API_BASE_URL,
-                    settings.openRouterApiKey,
-                    CodexWireApi.CHAT_COMPLETIONS,
-                )
-                CodexGatewaySource.EXTERNAL -> Triple(settings.codexGatewayUrl, settings.codexApiKey, settings.codexWireApi)
-            }
+        val (resolvedGatewayUrl, resolvedApiKey, resolvedWireApi) = resolveVisionEndpoint(settings)
+        val systemPrompt = MangaTranslationPromptCodec.buildVisionSystemPrompt(
+            tone = settings.translationTone,
+            customPromptSuffix = settings.customPromptSuffix,
+            glossary = glossary,
+        )
+        val headers = extraHeadersFor(settings.codexGatewaySource)
 
         onStageChanged("$providerTitle 비전 번역 중 (0/${prepared.bubbles.size})")
         for (chunk in prepared.chunks) {
@@ -512,11 +658,12 @@ class MangaTranslationOrchestrator @Inject constructor(
                 apiKey = resolvedApiKey,
                 model = activeModel,
                 wireApi = resolvedWireApi,
-                systemPrompt = MangaTranslationPromptCodec.visionBubbleSystemPrompt,
+                systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 sheetJpegBytes = chunk.jpegBytes,
+                extraHeaders = headers,
                 onPartialText = { partialRaw ->
-                    val partialMap = MangaTranslationPromptCodec.parsePartialResponse(partialRaw, chunk.bubbleIds)
+                    val partialMap = MangaTranslationPromptCodec.parsePartialRichResponse(partialRaw, chunk.bubbleIds)
                     if (partialMap.isNotEmpty()) {
                         val combined = LinkedHashMap(mergedTranslated).apply { putAll(partialMap) }
                         if (combined.size > lastPartialCount) {
@@ -533,7 +680,7 @@ class MangaTranslationOrchestrator @Inject constructor(
             if (cleaned == "{}") {
                 sawExplicitEmptyJson = true
             }
-            val parsed = MangaTranslationPromptCodec.parseBatchResponse(
+            val parsed = MangaTranslationPromptCodec.parseBatchRichResponse(
                 rawOutput = output.text,
                 expectedIds = chunk.bubbleIds,
             )
@@ -542,7 +689,7 @@ class MangaTranslationOrchestrator @Inject constructor(
 
         val blocks = buildBlocks(mergedTranslated)
         if (blocks.isEmpty() && !sawExplicitEmptyJson) {
-            error("Codex 비전 번역 응답을 해석하지 못했습니다. 다시 시도해 주세요.")
+            error("$providerTitle 비전 번역 응답을 해석하지 못했습니다. 다시 시도해 주세요.")
         }
 
         val result = PageTranslationResult(
@@ -556,6 +703,41 @@ class MangaTranslationOrchestrator @Inject constructor(
         )
         saveToCache(result)
         return result
+    }
+
+    private fun resolveVisionEndpoint(settings: LocalTranslationSettings): Triple<String, String, CodexWireApi> {
+        return when (settings.codexGatewaySource) {
+            CodexGatewaySource.EMBEDDED -> Triple(
+                embeddedCodexGatewayServer.ensureStarted(),
+                "",
+                CodexWireApi.RESPONSES,
+            )
+            CodexGatewaySource.OPENROUTER -> Triple(
+                CodexAuthCodec.OPENROUTER_API_BASE_URL,
+                settings.openRouterApiKey,
+                CodexWireApi.CHAT_COMPLETIONS,
+            )
+            CodexGatewaySource.EXTERNAL -> Triple(
+                settings.codexGatewayUrl,
+                settings.codexApiKey,
+                settings.codexWireApi,
+            )
+        }
+    }
+
+    private fun extraHeadersFor(gatewaySource: CodexGatewaySource): Map<String, String> {
+        if (gatewaySource != CodexGatewaySource.EMBEDDED) return emptyMap()
+        val token = embeddedCodexGatewayServer.sessionToken
+        return if (token.isNotBlank()) {
+            mapOf(EmbeddedCodexGatewayServer.SESSION_TOKEN_HEADER to token)
+        } else {
+            emptyMap()
+        }
+    }
+
+    private suspend fun loadGlossary(galleryId: Long): Map<String, String> = withContext(Dispatchers.IO) {
+        val raw = galleryGlossaryDao.get(galleryId)?.entriesJson ?: return@withContext emptyMap()
+        runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
     }
 
     private data class PreparedVisionPage(
@@ -573,6 +755,7 @@ class MangaTranslationOrchestrator @Inject constructor(
     }
 
     private suspend fun saveToCache(result: PageTranslationResult) = withContext(Dispatchers.IO) {
+        if (settingsRepository.isIncognitoEnabled()) return@withContext
         val encoded = json.encodeToString(result.blocks)
         pageTranslationDao.upsert(
             PageTranslationEntity(
@@ -587,9 +770,15 @@ class MangaTranslationOrchestrator @Inject constructor(
 
     private suspend fun loadSoftwareBitmap(page: GalleryPage, autoCrop: Boolean): Bitmap? =
         withContext(Dispatchers.IO) {
+            val incognito = settingsRepository.isIncognitoEnabled()
             val requestBuilder = ImageRequest.Builder(context)
                 .data(page.image.url)
                 .allowHardware(false)
+                .size(Size(MAX_DECODE_WIDTH, MAX_DECODE_HEIGHT))
+                .precision(Precision.INEXACT)
+            if (incognito) {
+                requestBuilder.diskCachePolicy(CachePolicy.DISABLED)
+            }
             if (autoCrop) {
                 requestBuilder.transformations(AutoCropTransformation())
             }
@@ -599,6 +788,9 @@ class MangaTranslationOrchestrator @Inject constructor(
         }
 
     companion object {
+        private const val MAX_DECODE_WIDTH = 2400
+        private const val MAX_DECODE_HEIGHT = 3600
+
         fun cacheSignatureFor(baseSignature: String, autoCrop: Boolean): String {
             return if (autoCrop) "$baseSignature:crop" else baseSignature
         }

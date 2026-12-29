@@ -6,7 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import com.hentaichan.app.data.remote.network.ApiOkHttpClient
+import com.hentaichan.app.data.remote.network.PlainOkHttpClient
 import com.hentaichan.app.domain.update.AppUpdateRelease
 import com.hentaichan.app.domain.update.UpdateFeedParser
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -50,7 +50,7 @@ sealed interface UpdateInstallState {
 @Singleton
 class AppUpdateInstaller @Inject constructor(
     @ApplicationContext private val context: Context,
-    @ApiOkHttpClient private val okHttpClient: OkHttpClient,
+    @PlainOkHttpClient private val okHttpClient: OkHttpClient,
 ) {
     private val _installState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
     val installState: StateFlow<UpdateInstallState> = _installState.asStateFlow()

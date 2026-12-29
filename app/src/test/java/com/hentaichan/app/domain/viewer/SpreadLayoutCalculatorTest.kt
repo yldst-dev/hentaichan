@@ -43,6 +43,13 @@ class SpreadLayoutCalculatorTest {
         assertEquals(listOf(listOf(0), listOf(1), listOf(2), listOf(3)), slots.map { it.pageIndices })
     }
 
+    @Test
+    fun shiftCoverOffsetPairsFromFirstPage() {
+        val pages = (0..4).map { page(it, 800, 1200, null) }
+        val shifted = SpreadLayoutCalculator.buildSlots(pages, doublePageEnabled = true, shiftCoverOffset = true)
+        assertEquals(listOf(listOf(0, 1), listOf(2, 3), listOf(4)), shifted.map { it.pageIndices })
+    }
+
     private fun page(index: Int, width: Int, height: Int, orientation: Int?): GalleryPage {
         val media = PageMedia(
             id = "p$index",

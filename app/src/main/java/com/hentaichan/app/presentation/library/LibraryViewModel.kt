@@ -1,14 +1,22 @@
 package com.hentaichan.app.presentation.library
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.hentaichan.app.data.importer.ExternalLibraryImporter
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
 import com.hentaichan.app.data.repository.PendingUndoBanner
+import com.hentaichan.app.data.translation.TranslatedImageExporter
+import com.hentaichan.app.data.worker.ExternalImportWorker
 import com.hentaichan.app.data.worker.OfflineStorageManager
 import com.hentaichan.app.domain.importer.ExternalImportProgress
 import com.hentaichan.app.domain.model.BlacklistEntry
@@ -21,6 +29,7 @@ import com.hentaichan.app.domain.model.OfflineGallerySummary
 import com.hentaichan.app.domain.model.ReadingHistoryItem
 import com.hentaichan.app.presentation.common.SearchSessionStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,8 +48,16 @@ enum class LibraryTab(val label: String) {
     BLACKLIST("차단"),
 }
 
+enum class LibrarySortOrder(val label: String) {
+    RECENT("최신순"),
+    TITLE("제목순"),
+    PAGES("페이지순"),
+}
+
 data class LibraryUiState(
     val selectedTab: LibraryTab = LibraryTab.BOOKMARKS,
+    val searchQuery: String = "",
+    val sortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
     val folders: List<BookmarkFolder> = emptyList(),
     val selectedFolderId: Long? = null,
     val bookmarks: List<BookmarkItem> = emptyList(),
@@ -51,22 +68,91 @@ data class LibraryUiState(
     val selectedIds: Set<Long> = emptySet(),
     val undoBanner: PendingUndoBanner? = null,
     val importProgress: ExternalImportProgress? = null,
+    val isExportingCbz: Boolean = false,
 ) {
     val isSelectionMode: Boolean
         get() = selectedIds.isNotEmpty()
 
+    val bookmarkCountByFolder: Map<Long, Int>
+        get() = bookmarks.groupingBy { it.folderId }.eachCount()
+
+    val lastReadPageByGallery: Map<Long, Int>
+        get() = history.associate { it.galleryId to it.lastReadPage }
+
     val visibleBookmarks: List<BookmarkItem>
-        get() = if (selectedFolderId == null) {
-            bookmarks
-        } else {
-            bookmarks.filter { it.folderId == selectedFolderId }
+        get() {
+            val base = if (selectedFolderId == null) {
+                bookmarks
+            } else {
+                bookmarks.filter { it.folderId == selectedFolderId }
+            }
+            val q = searchQuery.trim().lowercase()
+            val filtered = if (q.isEmpty()) {
+                base
+            } else {
+                base.filter {
+                    it.title.lowercase().contains(q) ||
+                        it.targetKey.lowercase().contains(q) ||
+                        (localizedTags[it.targetKey]?.lowercase()?.contains(q) == true)
+                }
+            }
+            return when (sortOrder) {
+                LibrarySortOrder.RECENT -> filtered.sortedByDescending { it.createdAtMillis }
+                LibrarySortOrder.TITLE -> filtered.sortedBy { it.title.lowercase() }
+                LibrarySortOrder.PAGES -> filtered.sortedByDescending { it.fileCount }
+            }
+        }
+
+    val visibleHistory: List<ReadingHistoryItem>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            val filtered = if (q.isEmpty()) history else history.filter { it.title.lowercase().contains(q) }
+            return when (sortOrder) {
+                LibrarySortOrder.RECENT -> filtered.sortedByDescending { it.updatedAtMillis }
+                LibrarySortOrder.TITLE -> filtered.sortedBy { it.title.lowercase() }
+                LibrarySortOrder.PAGES -> filtered.sortedByDescending { it.fileCount }
+            }
+        }
+
+    val visibleDownloads: List<OfflineGallerySummary>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            val filtered = if (q.isEmpty()) {
+                downloads
+            } else {
+                downloads.filter {
+                    it.title.lowercase().contains(q) || (it.uploader?.lowercase()?.contains(q) == true)
+                }
+            }
+            return when (sortOrder) {
+                LibrarySortOrder.RECENT -> filtered.sortedByDescending { it.updatedAtMillis }
+                LibrarySortOrder.TITLE -> filtered.sortedBy { it.title.lowercase() }
+                LibrarySortOrder.PAGES -> filtered.sortedByDescending { it.fileCount }
+            }
+        }
+
+    val visibleBlacklist: List<BlacklistEntry>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            val filtered = if (q.isEmpty()) {
+                blacklist
+            } else {
+                blacklist.filter {
+                    it.value.lowercase().contains(q) ||
+                        (localizedTags[it.value]?.lowercase()?.contains(q) == true)
+                }
+            }
+            return when (sortOrder) {
+                LibrarySortOrder.RECENT, LibrarySortOrder.PAGES -> filtered.sortedByDescending { it.createdAtMillis }
+                LibrarySortOrder.TITLE -> filtered.sortedBy { it.value.lowercase() }
+            }
         }
 
     fun visibleItemIds(): Set<Long> = when (selectedTab) {
         LibraryTab.BOOKMARKS -> visibleBookmarks.mapTo(linkedSetOf()) { it.id }
-        LibraryTab.HISTORY -> history.mapTo(linkedSetOf()) { it.galleryId }
-        LibraryTab.DOWNLOADS -> downloads.mapTo(linkedSetOf()) { it.galleryId }
-        LibraryTab.BLACKLIST -> blacklist.mapTo(linkedSetOf()) { it.id }
+        LibraryTab.HISTORY -> visibleHistory.mapTo(linkedSetOf()) { it.galleryId }
+        LibraryTab.DOWNLOADS -> visibleDownloads.mapTo(linkedSetOf()) { it.galleryId }
+        LibraryTab.BLACKLIST -> visibleBlacklist.mapTo(linkedSetOf()) { it.id }
     }
 
     val isAllVisibleSelected: Boolean
@@ -100,8 +186,11 @@ data class LibraryUiState(
 
 sealed interface LibraryIntent {
     data class SelectTab(val tab: LibraryTab) : LibraryIntent
+    data class SearchQueryChanged(val query: String) : LibraryIntent
+    data class SelectSortOrder(val order: LibrarySortOrder) : LibraryIntent
     data class SelectFolder(val folderId: Long?) : LibraryIntent
     data class CreateFolder(val name: String) : LibraryIntent
+    data class RenameFolder(val folderId: Long, val newName: String) : LibraryIntent
     data class DeleteFolder(val folderId: Long) : LibraryIntent
     data class DeleteBookmark(val id: Long) : LibraryIntent
     data class SearchBookmarkTarget(val item: BookmarkItem) : LibraryIntent
@@ -110,6 +199,8 @@ sealed interface LibraryIntent {
     data class PauseDownload(val galleryId: Long) : LibraryIntent
     data class ResumeDownload(val galleryId: Long) : LibraryIntent
     data class DeleteDownload(val galleryId: Long) : LibraryIntent
+    data class PreTranslateDownload(val galleryId: Long) : LibraryIntent
+    data class ExportDownloadCbz(val galleryId: Long, val targetUri: Uri, val includeTranslations: Boolean) : LibraryIntent
     data class AddBlacklist(val type: BlacklistType, val value: String) : LibraryIntent
     data class RemoveBlacklist(val id: Long) : LibraryIntent
 
@@ -136,10 +227,12 @@ sealed interface LibraryEffect {
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val galleryRepository: GalleryRepository,
     private val libraryRepository: LibraryRepository,
     private val settingsRepository: SettingsRepository,
     private val offlineStorageManager: OfflineStorageManager,
+    private val translatedImageExporter: TranslatedImageExporter,
     private val pendingDeletionCoordinator: PendingDeletionCoordinator,
     private val searchSessionStore: SearchSessionStore,
     private val externalLibraryImporter: ExternalLibraryImporter,
@@ -152,6 +245,7 @@ class LibraryViewModel @Inject constructor(
     val effects: SharedFlow<LibraryEffect> = _effects.asSharedFlow()
 
     init {
+        observeBackgroundImports()
         viewModelScope.launch {
             val restoredTab = settingsRepository.loadLastLibraryTab()?.let { name ->
                 LibraryTab.entries.firstOrNull { it.name == name }
@@ -216,11 +310,61 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private fun observeBackgroundImports() {
+        var lastHandledWorkId: String? = null
+        viewModelScope.launch {
+            WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWorkFlow(IMPORT_WORK_NAME)
+                .collect { infos ->
+                    val info = infos.firstOrNull() ?: return@collect
+                    when (info.state) {
+                        WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING -> {
+                            val stage = info.progress.getString(ExternalImportWorker.KEY_STAGE) ?: "외부 라이브러리 가져오는 중..."
+                            val done = info.progress.getInt(ExternalImportWorker.KEY_DONE, 0)
+                            val total = info.progress.getInt(ExternalImportWorker.KEY_TOTAL, 0)
+                            _uiState.update { it.copy(importProgress = ExternalImportProgress(stage, done, total)) }
+                        }
+                        WorkInfo.State.SUCCEEDED -> {
+                            _uiState.update { it.copy(importProgress = null) }
+                            val workId = info.id.toString()
+                            if (lastHandledWorkId != workId) {
+                                lastHandledWorkId = workId
+                                val count = info.outputData.getInt(ExternalImportWorker.KEY_IMPORTED, 0)
+                                val pages = info.outputData.getInt(ExternalImportWorker.KEY_PAGES, 0)
+                                if (count > 0) {
+                                    _effects.emit(LibraryEffect.ShowMessage("오프라인 만화 ${count}작품 (${pages}페이지)을 가져왔습니다."))
+                                }
+                            }
+                        }
+                        WorkInfo.State.FAILED -> {
+                            _uiState.update { it.copy(importProgress = null) }
+                            val workId = info.id.toString()
+                            if (lastHandledWorkId != workId) {
+                                lastHandledWorkId = workId
+                                val err = info.outputData.getString(ExternalImportWorker.KEY_ERROR) ?: "가져오기에 실패했습니다."
+                                _effects.emit(LibraryEffect.ShowMessage(err))
+                            }
+                        }
+                        WorkInfo.State.CANCELLED -> {
+                            _uiState.update { it.copy(importProgress = null) }
+                        }
+                        else -> Unit
+                    }
+                }
+        }
+    }
+
     fun onIntent(intent: LibraryIntent) {
         when (intent) {
             is LibraryIntent.SelectTab -> {
                 _uiState.update { it.copy(selectedTab = intent.tab, selectedIds = emptySet()) }
                 viewModelScope.launch { settingsRepository.setLastLibraryTab(intent.tab.name) }
+            }
+            is LibraryIntent.SearchQueryChanged -> {
+                _uiState.update { it.copy(searchQuery = intent.query).pruneSelection() }
+            }
+            is LibraryIntent.SelectSortOrder -> {
+                _uiState.update { it.copy(sortOrder = intent.order) }
             }
             is LibraryIntent.SelectFolder -> {
                 _uiState.update { it.copy(selectedFolderId = intent.folderId, selectedIds = emptySet()) }
@@ -230,12 +374,20 @@ class LibraryViewModel @Inject constructor(
                 val trimmed = intent.name.trim()
                 if (trimmed.isNotEmpty()) libraryRepository.createFolder(trimmed)
             }
+            is LibraryIntent.RenameFolder -> viewModelScope.launch {
+                val trimmed = intent.newName.trim()
+                if (trimmed.isNotEmpty()) {
+                    libraryRepository.renameFolder(intent.folderId, trimmed)
+                    _effects.emit(LibraryEffect.ShowMessage("폴더 이름을 '${trimmed}'(으)로 변경했습니다."))
+                }
+            }
             is LibraryIntent.DeleteFolder -> viewModelScope.launch {
                 libraryRepository.deleteFolder(intent.folderId)
                 if (_uiState.value.selectedFolderId == intent.folderId) {
                     settingsRepository.setLastLibraryFolderId(null)
                     _uiState.update { it.copy(selectedFolderId = null, selectedIds = emptySet()) }
                 }
+                _effects.emit(LibraryEffect.ShowMessage("폴더를 삭제했습니다."))
             }
             is LibraryIntent.DeleteBookmark -> {
                 pendingDeletionCoordinator.scheduleBookmarkDeletion(setOf(intent.id))
@@ -271,6 +423,25 @@ class LibraryViewModel @Inject constructor(
                     activeDownloadIds = activeIds,
                 )
             }
+            is LibraryIntent.PreTranslateDownload -> {
+                offlineStorageManager.enqueuePreTranslate(intent.galleryId)
+                viewModelScope.launch {
+                    _effects.emit(LibraryEffect.ShowMessage("전체 페이지 사전 번역을 백그라운드에서 시작합니다."))
+                }
+            }
+            is LibraryIntent.ExportDownloadCbz -> viewModelScope.launch {
+                _uiState.update { it.copy(isExportingCbz = true) }
+                translatedImageExporter.exportOfflineGalleryAsCbz(
+                    galleryId = intent.galleryId,
+                    targetUri = intent.targetUri,
+                    includeTranslations = intent.includeTranslations,
+                ).onSuccess { pages ->
+                    _effects.emit(LibraryEffect.ShowMessage("CBZ 파일 내보내기 완료 (${pages}페이지)"))
+                }.onFailure { err ->
+                    _effects.emit(LibraryEffect.ShowMessage(err.localizedMessage ?: "CBZ 내보내기에 실패했습니다."))
+                }
+                _uiState.update { it.copy(isExportingCbz = false) }
+            }
             is LibraryIntent.AddBlacklist -> viewModelScope.launch {
                 libraryRepository.addToBlacklist(intent.type, intent.value)
             }
@@ -298,8 +469,8 @@ class LibraryViewModel @Inject constructor(
                 }
             }
             is LibraryIntent.ImportExternalBookmarks -> importExternalBookmarks(intent.uri)
-            is LibraryIntent.ImportExternalFolder -> importExternalFolder(intent.treeUri)
-            is LibraryIntent.ImportExternalArchives -> importExternalArchives(intent.uris)
+            is LibraryIntent.ImportExternalFolder -> enqueueExternalFolderImport(intent.treeUri)
+            is LibraryIntent.ImportExternalArchives -> enqueueExternalArchiveImport(intent.uris)
         }
     }
 
@@ -322,47 +493,27 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    private fun importExternalFolder(treeUri: Uri) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(importProgress = ExternalImportProgress("폴더 스캔 중...", 0, 0)) }
-            externalLibraryImporter.importMangaFromTreeUri(
-                treeUri = treeUri,
-                onProgress = { progress ->
-                    _uiState.update { it.copy(importProgress = progress) }
-                },
-            ).onSuccess { summary ->
-                _effects.emit(
-                    LibraryEffect.ShowMessage(
-                        "오프라인 만화 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
-                    ),
-                )
-            }.onFailure { e ->
-                _effects.emit(LibraryEffect.ShowMessage(e.localizedMessage ?: "폴더 가져오기에 실패했습니다."))
-            }
-            _uiState.update { it.copy(importProgress = null) }
+    private fun enqueueExternalFolderImport(treeUri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        val req = OneTimeWorkRequestBuilder<ExternalImportWorker>()
+            .setInputData(ExternalImportWorker.makeInputData(ExternalImportWorker.MODE_FOLDER, listOf(treeUri)))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(IMPORT_WORK_NAME, ExistingWorkPolicy.REPLACE, req)
     }
 
-    private fun importExternalArchives(uris: List<Uri>) {
+    private fun enqueueExternalArchiveImport(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(importProgress = ExternalImportProgress("압축 파일 준비 중...", 0, uris.size)) }
-            externalLibraryImporter.importMangaArchives(
-                uris = uris,
-                onProgress = { progress ->
-                    _uiState.update { it.copy(importProgress = progress) }
-                },
-            ).onSuccess { summary ->
-                _effects.emit(
-                    LibraryEffect.ShowMessage(
-                        "압축 파일 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
-                    ),
-                )
-            }.onFailure { e ->
-                _effects.emit(LibraryEffect.ShowMessage(e.localizedMessage ?: "압축 파일 가져오기에 실패했습니다."))
+        uris.forEach { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            _uiState.update { it.copy(importProgress = null) }
         }
+        val req = OneTimeWorkRequestBuilder<ExternalImportWorker>()
+            .setInputData(ExternalImportWorker.makeInputData(ExternalImportWorker.MODE_ARCHIVES, uris))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(IMPORT_WORK_NAME, ExistingWorkPolicy.REPLACE, req)
     }
 
     private fun deleteSelectedItems() {
@@ -500,4 +651,8 @@ class LibraryViewModel @Inject constructor(
         val downloadIds: Set<Long>,
         val undoBanner: PendingUndoBanner?,
     )
+
+    companion object {
+        private const val IMPORT_WORK_NAME = "external_library_import"
+    }
 }

@@ -150,3 +150,24 @@ data class PageTranslationEntity(
     @ColumnInfo(name = "blocks_json") val blocksJson: String,
     @ColumnInfo(name = "updated_at_millis") val updatedAtMillis: Long,
 )
+
+@Entity(tableName = "gallery_glossaries")
+data class GalleryGlossaryEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "gallery_id") val galleryId: Long,
+    @ColumnInfo(name = "entries_json") val entriesJson: String,
+    @ColumnInfo(name = "tone_override") val toneOverride: String? = null,
+    @ColumnInfo(name = "updated_at_millis") val updatedAtMillis: Long,
+)
+
+@Entity(
+    tableName = "page_bookmarks",
+    primaryKeys = ["gallery_id", "page_index"],
+    indices = [Index(value = ["gallery_id"])],
+)
+data class PageBookmarkEntity(
+    @ColumnInfo(name = "gallery_id") val galleryId: Long,
+    @ColumnInfo(name = "page_index") val pageIndex: Int,
+    val note: String = "",
+    @ColumnInfo(name = "created_at_millis") val createdAtMillis: Long,
+)

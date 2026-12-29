@@ -12,11 +12,13 @@ import javax.inject.Singleton
 class SignedUrlCache internal constructor(
     private val detailFetcher: suspend (Long) -> GalleryDetail,
     private val clockEpochSeconds: () -> Long,
+    private val maxEntries: Int = MAX_CACHED_GALLERIES,
 ) {
     @Inject
     constructor(catalogClient: CatalogClient) : this(
         detailFetcher = { galleryId -> catalogClient.fetchGalleryDetail(galleryId) },
         clockEpochSeconds = { System.currentTimeMillis() / 1000L },
+        maxEntries = MAX_CACHED_GALLERIES,
     )
 
     private data class UrlOwner(
@@ -25,30 +27,42 @@ class SignedUrlCache internal constructor(
         val isThumbnail: Boolean,
     )
 
-    private val galleryCache = ConcurrentHashMap<Long, GalleryDetail>()
+    private val lock = Any()
+    private val galleryCache = object : LinkedHashMap<Long, GalleryDetail>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, GalleryDetail>?): Boolean {
+            if (size <= maxEntries || eldest == null) return false
+            evictUrlIndexFor(eldest.key, eldest.value)
+            return true
+        }
+    }
     private val urlIndex = ConcurrentHashMap<String, UrlOwner>()
     private val inFlightRefreshes = ConcurrentHashMap<Long, CompletableDeferred<GalleryDetail>>()
 
     fun getCached(galleryId: Long): GalleryDetail? {
-        val detail = galleryCache[galleryId] ?: return null
+        val detail = synchronized(lock) { galleryCache[galleryId] } ?: return null
         if (isExpiredOrExpiringSoon(detail.minExpiresAtEpochSeconds)) return null
         return detail
     }
 
     fun put(detail: GalleryDetail) {
         val galleryId = detail.gallery.id
-        galleryCache[galleryId] = detail
-        for (page in detail.pages) {
-            urlIndex[normalizeUrlKey(page.image.url)] = UrlOwner(
-                galleryId = galleryId,
-                pageIndex = page.index,
-                isThumbnail = false,
-            )
-            urlIndex[normalizeUrlKey(page.thumbnail.url)] = UrlOwner(
-                galleryId = galleryId,
-                pageIndex = page.index,
-                isThumbnail = true,
-            )
+        synchronized(lock) {
+            galleryCache[galleryId]?.let { previous ->
+                evictUrlIndexFor(galleryId, previous)
+            }
+            galleryCache[galleryId] = detail
+            for (page in detail.pages) {
+                urlIndex[normalizeUrlKey(page.image.url)] = UrlOwner(
+                    galleryId = galleryId,
+                    pageIndex = page.index,
+                    isThumbnail = false,
+                )
+                urlIndex[normalizeUrlKey(page.thumbnail.url)] = UrlOwner(
+                    galleryId = galleryId,
+                    pageIndex = page.index,
+                    isThumbnail = true,
+                )
+            }
         }
     }
 
@@ -89,13 +103,34 @@ class SignedUrlCache internal constructor(
     }
 
     fun invalidate(galleryId: Long) {
-        galleryCache.remove(galleryId)
-        urlIndex.entries.removeIf { it.value.galleryId == galleryId }
+        synchronized(lock) {
+            val removed = galleryCache.remove(galleryId)
+            if (removed != null) {
+                evictUrlIndexFor(galleryId, removed)
+            } else {
+                urlIndex.entries.removeIf { it.value.galleryId == galleryId }
+            }
+        }
     }
 
     fun clear() {
-        galleryCache.clear()
-        urlIndex.clear()
+        synchronized(lock) {
+            galleryCache.clear()
+            urlIndex.clear()
+        }
+    }
+
+    internal fun cachedGalleryCount(): Int = synchronized(lock) { galleryCache.size }
+
+    internal fun indexedUrlCount(): Int = urlIndex.size
+
+    private fun evictUrlIndexFor(galleryId: Long, detail: GalleryDetail) {
+        for (page in detail.pages) {
+            val imgKey = normalizeUrlKey(page.image.url)
+            if (urlIndex[imgKey]?.galleryId == galleryId) urlIndex.remove(imgKey)
+            val thumbKey = normalizeUrlKey(page.thumbnail.url)
+            if (urlIndex[thumbKey]?.galleryId == galleryId) urlIndex.remove(thumbKey)
+        }
     }
 
     private fun isExpiredOrExpiringSoon(expiresAtEpochSeconds: Long?): Boolean {
@@ -111,5 +146,6 @@ class SignedUrlCache internal constructor(
 
     companion object {
         const val EXPIRY_SAFETY_MARGIN_SECONDS = 300L
+        const val MAX_CACHED_GALLERIES = 128
     }
 }

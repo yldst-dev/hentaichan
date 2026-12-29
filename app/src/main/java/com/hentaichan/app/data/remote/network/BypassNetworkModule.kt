@@ -44,6 +44,10 @@ annotation class ApiOkHttpClient
 @Retention(AnnotationRetention.BINARY)
 annotation class ImageOkHttpClient
 
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class PlainOkHttpClient
+
 @Module
 @InstallIn(SingletonComponent::class)
 object BypassNetworkModule {
@@ -191,6 +195,35 @@ object BypassNetworkModule {
             .addInterceptor(ExponentialBackoffInterceptor())
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Provides
+    @Singleton
+    @PlainOkHttpClient
+    fun providePlainOkHttpClient(
+        dns: Dns,
+        proxySelector: ProxySelector,
+        trustManager: X509TrustManager,
+    ): OkHttpClient {
+        val sslContext = SSLContext.getInstance("TLS")
+        sslContext.init(null, arrayOf(trustManager), null)
+        return OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
+            .dns(dns)
+            .proxySelector(proxySelector)
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .build()
+                chain.proceed(request)
+            }
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 

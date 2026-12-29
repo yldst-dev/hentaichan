@@ -9,18 +9,22 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hentaichan.app.domain.translation.OverlayFontStyle
 import com.hentaichan.app.domain.translation.TranslatedBubbleBlock
 import kotlin.math.abs
 import kotlin.math.max
@@ -33,13 +37,27 @@ fun MangaTranslationOverlay(
     imageAspectRatio: Float,
     contentScale: ContentScale,
     modifier: Modifier = Modifier,
+    fontStyle: OverlayFontStyle = OverlayFontStyle.DEFAULT_SANS,
+    fontScale: Float = 1.0f,
+    strokeWidthDp: Float = 0f,
+    opacity: Float = 0.96f,
+    ellipticalMask: Boolean = true,
 ) {
     if (blocks.isEmpty()) return
     val textMeasurer = rememberTextMeasurer(cacheSize = 96)
     val safeRatio = imageAspectRatio.coerceIn(0.25f, 4f)
-    val baseStyle = remember {
+    val safeScale = fontScale.coerceIn(0.75f, 1.45f)
+    val safeOpacity = opacity.coerceIn(0.65f, 1f)
+    val baseStyle = remember(fontStyle) {
+        val (family, weight) = when (fontStyle) {
+            OverlayFontStyle.DEFAULT_SANS -> FontFamily.SansSerif to FontWeight.SemiBold
+            OverlayFontStyle.BOLD_COMIC -> FontFamily.SansSerif to FontWeight.ExtraBold
+            OverlayFontStyle.SERIF -> FontFamily.Serif to FontWeight.SemiBold
+            OverlayFontStyle.CLEAN_THIN -> FontFamily.SansSerif to FontWeight.Normal
+        }
         TextStyle(
-            fontWeight = FontWeight.SemiBold,
+            fontFamily = family,
+            fontWeight = weight,
             textAlign = TextAlign.Center,
         )
     }
@@ -66,6 +84,7 @@ fun MangaTranslationOverlay(
             val minCorner = 6.dp.toPx()
             val maxCorner = 24.dp.toPx()
             val strokeWidthPx = 1.dp.toPx()
+            val textStrokePx = strokeWidthDp.coerceIn(0f, 3f).dp.toPx()
             val minPadX = 4.dp.toPx()
             val maxPadX = 12.dp.toPx()
             val minPadY = 3.dp.toPx()
@@ -91,10 +110,14 @@ fun MangaTranslationOverlay(
                     (min(fill.width, fill.height) * 0.24f).coerceIn(minCorner, maxCorner)
                 }
 
-                val bgColor = Color(block.backgroundColorArgb)
+                val rawBg = Color(block.backgroundColorArgb)
+                val bgColor = rawBg.copy(alpha = (rawBg.alpha * safeOpacity).coerceIn(0.45f, 1f))
                 val textColor = Color(block.textColorArgb)
-                val padX = (textBox.width * 0.10f).coerceIn(minPadX, maxPadX)
-                val padY = (textBox.height * 0.08f).coerceIn(minPadY, maxPadY)
+                val useOval = ellipticalMask && !block.isFreeText
+                val padFactorX = if (useOval) 0.14f else 0.10f
+                val padFactorY = if (useOval) 0.11f else 0.08f
+                val padX = (textBox.width * padFactorX).coerceIn(minPadX, maxPadX)
+                val padY = (textBox.height * padFactorY).coerceIn(minPadY, maxPadY)
                 val availW = (textBox.width - padX * 2f).roundToInt().coerceAtLeast(16)
                 val availH = (textBox.height - padY * 2f).roundToInt().coerceAtLeast(14)
 
@@ -103,6 +126,7 @@ fun MangaTranslationOverlay(
                     availW = availW,
                     availH = availH,
                     baseStyle = baseStyle.copy(color = textColor),
+                    fontScale = safeScale,
                     measure = { text, style, maxW, maxH ->
                         textMeasurer.measure(
                             text = text,
@@ -112,6 +136,24 @@ fun MangaTranslationOverlay(
                         )
                     },
                 )
+                val strokeLayoutResult = if (textStrokePx > 0.5f) {
+                    val strokeColor = if (textColor.red * 0.3f + textColor.green * 0.59f + textColor.blue * 0.11f > 0.5f) {
+                        Color(0xFF0E0E12)
+                    } else {
+                        Color(0xFFFAFAFC)
+                    }
+                    textMeasurer.measure(
+                        text = block.translatedText,
+                        style = layoutResult.layoutInput.style.copy(
+                            color = strokeColor,
+                            drawStyle = Stroke(width = textStrokePx * 2f, join = StrokeJoin.Round),
+                        ),
+                        overflow = TextOverflow.Ellipsis,
+                        constraints = Constraints(maxWidth = availW, maxHeight = availH),
+                    )
+                } else {
+                    null
+                }
 
                 val textX = textBox.left + (textBox.width - layoutResult.size.width) * 0.5f
                 val textY = textBox.top + (textBox.height - layoutResult.size.height) * 0.5f
@@ -120,6 +162,7 @@ fun MangaTranslationOverlay(
                         topLeft = Offset(fill.left, fill.top),
                         boxSize = Size(fill.width, fill.height),
                         cornerRadius = CornerRadius(corner, corner),
+                        useOval = useOval,
                         bgColor = bgColor,
                         strokeColor = if (block.isFreeText || layout.drawBorder) {
                             textColor.copy(alpha = 0.24f)
@@ -128,6 +171,7 @@ fun MangaTranslationOverlay(
                         },
                         strokeWidth = strokeWidthPx,
                         textLayout = layoutResult,
+                        strokeTextLayout = strokeLayoutResult,
                         textTopLeft = Offset(textX, textY),
                     ),
                 )
@@ -135,23 +179,51 @@ fun MangaTranslationOverlay(
 
             onDrawBehind {
                 for (item in prepared) {
-                    drawRoundRect(
-                        color = item.bgColor,
-                        topLeft = item.topLeft,
-                        size = item.boxSize,
-                        cornerRadius = item.cornerRadius,
-                    )
-                    if (item.strokeColor != null) {
+                    if (item.useOval) {
+                        val haloPad = 2.dp.toPx()
+                        drawOval(
+                            color = item.bgColor.copy(alpha = (item.bgColor.alpha * 0.45f).coerceIn(0.15f, 0.6f)),
+                            topLeft = Offset(item.topLeft.x - haloPad, item.topLeft.y - haloPad),
+                            size = Size(item.boxSize.width + haloPad * 2f, item.boxSize.height + haloPad * 2f),
+                        )
+                        drawOval(
+                            color = item.bgColor,
+                            topLeft = item.topLeft,
+                            size = item.boxSize,
+                        )
+                        if (item.strokeColor != null) {
+                            drawOval(
+                                color = item.strokeColor,
+                                topLeft = item.topLeft,
+                                size = item.boxSize,
+                                style = Stroke(width = item.strokeWidth),
+                            )
+                        }
+                    } else {
                         drawRoundRect(
-                            color = item.strokeColor,
+                            color = item.bgColor,
                             topLeft = item.topLeft,
                             size = item.boxSize,
                             cornerRadius = item.cornerRadius,
-                            style = Stroke(width = item.strokeWidth),
                         )
+                        if (item.strokeColor != null) {
+                            drawRoundRect(
+                                color = item.strokeColor,
+                                topLeft = item.topLeft,
+                                size = item.boxSize,
+                                cornerRadius = item.cornerRadius,
+                                style = Stroke(width = item.strokeWidth),
+                            )
+                        }
                     }
                 }
                 for (item in prepared) {
+                    item.strokeTextLayout?.let { strokeLayout ->
+                        drawText(
+                            textLayoutResult = strokeLayout,
+                            topLeft = item.textTopLeft,
+                        )
+                    }
                     drawText(
                         textLayoutResult = item.textLayout,
                         topLeft = item.textTopLeft,
@@ -162,14 +234,49 @@ fun MangaTranslationOverlay(
     )
 }
 
+fun hitTestTranslationBubble(
+    tapOffset: Offset,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    imageAspectRatio: Float,
+    contentScale: ContentScale,
+    blocks: List<TranslatedBubbleBlock>,
+    density: Density,
+): TranslatedBubbleBlock? {
+    if (blocks.isEmpty() || canvasWidth <= 1f || canvasHeight <= 1f) return null
+    val imageRect = computeDisplayedImageRect(
+        canvasWidth = canvasWidth,
+        canvasHeight = canvasHeight,
+        imageAspectRatio = imageAspectRatio.coerceIn(0.25f, 4f),
+        contentScale = contentScale,
+    )
+    val resolved = with(density) {
+        resolveBubbleOverlayLayouts(
+            blocks = blocks,
+            imageRect = imageRect,
+            minBoxW = 44.dp.toPx(),
+            minBoxH = 26.dp.toPx(),
+            overlapGapPx = 2.dp.toPx(),
+        )
+    }
+    return resolved.asReversed().firstOrNull { layout ->
+        tapOffset.x >= layout.fillRect.left &&
+            tapOffset.x <= layout.fillRect.right &&
+            tapOffset.y >= layout.fillRect.top &&
+            tapOffset.y <= layout.fillRect.bottom
+    }?.block
+}
+
 private data class PreparedBubbleDraw(
     val topLeft: Offset,
     val boxSize: Size,
     val cornerRadius: CornerRadius,
+    val useOval: Boolean,
     val bgColor: Color,
     val strokeColor: Color?,
     val strokeWidth: Float,
     val textLayout: TextLayoutResult,
+    val strokeTextLayout: TextLayoutResult?,
     val textTopLeft: Offset,
 )
 
@@ -532,10 +639,13 @@ private inline fun measureBestFitText(
     availW: Int,
     availH: Int,
     baseStyle: TextStyle,
+    fontScale: Float = 1.0f,
     measure: (String, TextStyle, Int, Int) -> TextLayoutResult,
 ): TextLayoutResult {
-    var lo = 7.5f
-    var hi = 24f
+    val minSp = (7.5f * fontScale).coerceIn(6.5f, 12f)
+    val maxSp = (24f * fontScale).coerceIn(16f, 34f)
+    var lo = minSp
+    var hi = maxSp
     var best: TextLayoutResult? = null
 
     repeat(6) {
@@ -558,7 +668,7 @@ private inline fun measureBestFitText(
 
     return best ?: measure(
         text,
-        baseStyle.copy(fontSize = 7.5f.sp, lineHeight = 9.5f.sp),
+        baseStyle.copy(fontSize = minSp.sp, lineHeight = (minSp * 1.24f).sp),
         availW,
         availH,
     )

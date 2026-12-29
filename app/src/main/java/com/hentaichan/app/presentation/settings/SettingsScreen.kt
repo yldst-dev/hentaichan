@@ -36,9 +36,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterAltOff
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -82,10 +85,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hentaichan.app.domain.model.AppThemeMode
 import com.hentaichan.app.domain.model.DohProvider
+import com.hentaichan.app.domain.model.ImageScaleMode
 import com.hentaichan.app.domain.model.MasterFilterPreset
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.model.ReaderColorFilter
+import com.hentaichan.app.domain.model.ReaderOrientationLock
+import com.hentaichan.app.domain.model.ViewerBackground
 import com.hentaichan.app.domain.translation.CodexGatewaySource
 import com.hentaichan.app.domain.translation.CodexLoginState
 import com.hentaichan.app.domain.translation.CodexWireApi
@@ -93,7 +101,9 @@ import com.hentaichan.app.domain.translation.EmbeddedGatewayState
 import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.OverlayFontStyle
 import com.hentaichan.app.domain.translation.TranslationBackendMode
+import com.hentaichan.app.domain.translation.TranslationTone
 import com.hentaichan.app.presentation.common.CodexModelDropdown
 import com.hentaichan.app.presentation.common.ExpressiveConnectedToggleGroup
 import com.hentaichan.app.presentation.common.LocalAppHaptics
@@ -130,6 +140,10 @@ fun SettingsScreen(
     val haptics = LocalAppHaptics.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showPinDialog by remember { mutableStateOf(false) }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var showBackupExportDialog by remember { mutableStateOf(false) }
+    var pendingImportPassword by remember { mutableStateOf<String?>(null) }
+    var showBackupImportDialog by remember { mutableStateOf(false) }
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedCategory = selectedCategoryName?.let { name ->
         SettingsCategory.entries.firstOrNull { it.name == name }
@@ -143,16 +157,20 @@ fun SettingsScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        val pwd = pendingExportPassword
+        pendingExportPassword = null
         if (uri != null) {
-            viewModel.onIntent(SettingsIntent.ExportBackupToUri(uri))
+            viewModel.onIntent(SettingsIntent.ExportBackupToUri(uri, pwd))
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        val pwd = pendingImportPassword
+        pendingImportPassword = null
         if (uri != null) {
-            viewModel.onIntent(SettingsIntent.ImportBackupFromUri(uri))
+            viewModel.onIntent(SettingsIntent.ImportBackupFromUri(uri, pwd))
         }
     }
 
@@ -327,8 +345,8 @@ fun SettingsScreen(
                                 DataAndAppCategoryContent(
                                     uiState = uiState,
                                     onIntent = viewModel::onIntent,
-                                    onExportBackup = { exportLauncher.launch("hentaichan_backup.json") },
-                                    onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                                    onExportBackup = { showBackupExportDialog = true },
+                                    onImportBackup = { showBackupImportDialog = true },
                                     onImportExternalBookmarks = { externalBookmarkLauncher.launch(arrayOf("*/*")) },
                                     onImportExternalFolder = { externalFolderLauncher.launch(null) },
                                     onImportExternalArchives = {
@@ -353,6 +371,35 @@ fun SettingsScreen(
             onSave = { pin ->
                 viewModel.onIntent(SettingsIntent.SavePin(pin))
                 showPinDialog = false
+            },
+        )
+    }
+
+    if (showBackupExportDialog) {
+        BackupPasswordDialog(
+            title = "백업 내보내기",
+            description = "비밀번호를 입력하면 AES-256으로 암호화해 저장합니다. 비워두면 일반 JSON으로 저장됩니다.",
+            confirmLabel = "파일 선택",
+            onDismiss = { showBackupExportDialog = false },
+            onConfirm = { password ->
+                showBackupExportDialog = false
+                pendingExportPassword = password.takeIf { it.isNotBlank() }
+                val fileName = if (password.isNotBlank()) "hentaichan_backup_enc.json" else "hentaichan_backup.json"
+                exportLauncher.launch(fileName)
+            },
+        )
+    }
+
+    if (showBackupImportDialog) {
+        BackupPasswordDialog(
+            title = "백업 복원 (병합)",
+            description = "암호화된 백업이라면 비밀번호를 입력하세요. 일반 JSON 백업은 비워두고 바로 복원할 수 있습니다.",
+            confirmLabel = "파일 선택",
+            onDismiss = { showBackupImportDialog = false },
+            onConfirm = { password ->
+                showBackupImportDialog = false
+                pendingImportPassword = password.takeIf { it.isNotBlank() }
+                importLauncher.launch(arrayOf("application/json", "*/*"))
             },
         )
     }
@@ -1119,6 +1166,97 @@ private fun TranslationCategoryContent(
             }
         }
     }
+
+    SettingsSectionCard(title = "번역 스타일 및 오버레이 식자", icon = Icons.Rounded.Translate) {
+        Text("번역 톤 프리셋", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = TranslationTone.entries,
+            selected = uiState.translationSettings.translationTone,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectTranslationTone(it)) },
+        )
+
+        var customPrompt by remember(uiState.translationSettings.customPromptSuffix) {
+            mutableStateOf(uiState.translationSettings.customPromptSuffix)
+        }
+        OutlinedTextField(
+            value = customPrompt,
+            onValueChange = { customPrompt = it.take(400) },
+            label = { Text("커스텀 번역 지침 (선택)") },
+            placeholder = { Text("예: 효과음도 한국어로 의역, 말투 유지") },
+            minLines = 2,
+            maxLines = 4,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FilledTonalButton(
+            onClick = {
+                haptics.confirm()
+                onIntent(SettingsIntent.SaveCustomPromptSuffix(customPrompt))
+            },
+            shape = ExpressiveShapeTokens.Pill,
+            elevation = ShadowlessDefaults.buttonElevation(),
+        ) {
+            Text("번역 지침 저장")
+        }
+
+        SettingsSwitchRow(
+            title = "비한국어 작품 자동 번역 시작",
+            subtitle = "한국어 태그가 없는 작품을 열 때 번역 오버레이를 자동으로 켭니다.",
+            checked = uiState.translationSettings.autoTranslateNonKorean,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleAutoTranslateNonKorean(it)) },
+        )
+
+        Text("식자 폰트 스타일", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = OverlayFontStyle.entries,
+            selected = uiState.translationSettings.overlayFontStyle,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectOverlayFontStyle(it)) },
+        )
+
+        Column {
+            Text(
+                text = "글자 크기 배율: ${String.format(Locale.US, "%.2fx", uiState.translationSettings.overlayFontScale)}",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                value = uiState.translationSettings.overlayFontScale,
+                onValueChange = { onIntent(SettingsIntent.SetOverlayFontScale(it)) },
+                valueRange = 0.75f..1.45f,
+            )
+        }
+
+        Column {
+            Text(
+                text = "글자 외곽선 두께: ${String.format(Locale.US, "%.1f dp", uiState.translationSettings.overlayStrokeWidth)}",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                value = uiState.translationSettings.overlayStrokeWidth,
+                onValueChange = { onIntent(SettingsIntent.SetOverlayStrokeWidth(it)) },
+                valueRange = 0f..2.5f,
+            )
+        }
+
+        Column {
+            Text(
+                text = "말풍선 배경 불투명도: ${(uiState.translationSettings.overlayOpacity * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                value = uiState.translationSettings.overlayOpacity,
+                onValueChange = { onIntent(SettingsIntent.SetOverlayOpacity(it)) },
+                valueRange = 0.70f..1.0f,
+            )
+        }
+
+        SettingsSwitchRow(
+            title = "타원형 소프트 마스크 사용",
+            subtitle = "말풍선 테두리를 보존하도록 둥근 타원 형태로 배경을 채웁니다.",
+            checked = uiState.translationSettings.overlayEllipticalMask,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleOverlayEllipticalMask(it)) },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1129,6 +1267,22 @@ private fun ViewerAndFilterCategoryContent(
 ) {
     val haptics = LocalAppHaptics.current
 
+    SettingsSectionCard(title = "테마 및 외관", icon = Icons.Rounded.Palette) {
+        Text("앱 테마", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = AppThemeMode.entries,
+            selected = uiState.readerSettings.appThemeMode,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectAppThemeMode(it)) },
+        )
+        SettingsSwitchRow(
+            title = "다이나믹 컬러 (Material You)",
+            subtitle = "기기의 배경화면 색상을 앱 테마에 반영합니다.",
+            checked = uiState.readerSettings.dynamicColorEnabled,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleDynamicColor(it)) },
+        )
+    }
+
     SettingsSectionCard(title = "뷰어 기본 설정", icon = Icons.AutoMirrored.Rounded.MenuBook) {
         Text("기본 읽기 모드", style = MaterialTheme.typography.labelLarge)
         ExpressiveConnectedToggleGroup(
@@ -1137,11 +1291,45 @@ private fun ViewerAndFilterCategoryContent(
             labelProvider = { it.shortKoreanLabel() },
             onSelect = { onIntent(SettingsIntent.SelectDefaultReadMode(it)) },
         )
+        Text("뷰어 배경색", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ViewerBackground.entries,
+            selected = uiState.readerSettings.viewerBackground,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectViewerBackground(it)) },
+        )
+        Text("색상 필터", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ReaderColorFilter.entries,
+            selected = uiState.readerSettings.colorFilter,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectColorFilter(it)) },
+        )
+        Text("이미지 맞춤", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ImageScaleMode.entries,
+            selected = uiState.readerSettings.imageScaleMode,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectImageScaleMode(it)) },
+        )
+        Text("화면 회전 고정", style = MaterialTheme.typography.labelLarge)
+        ExpressiveConnectedToggleGroup(
+            options = ReaderOrientationLock.entries,
+            selected = uiState.readerSettings.orientationLock,
+            labelProvider = { it.label },
+            onSelect = { onIntent(SettingsIntent.SelectOrientationLock(it)) },
+        )
         SettingsSwitchRow(
             title = "볼륨 키로 페이지 넘기기",
             subtitle = "뷰어에서 볼륨 상/하 버튼으로 이전·다음 페이지 이동",
             checked = uiState.readerSettings.volumeKeyNavigation,
             onCheckedChange = { onIntent(SettingsIntent.ToggleVolumeKeyNav(it)) },
+        )
+        SettingsSwitchRow(
+            title = "볼륨 키 방향 반전",
+            subtitle = "볼륨 상을 다음 페이지, 볼륨 하를 이전 페이지로 바꿉니다.",
+            checked = uiState.readerSettings.invertVolumeKeys,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleInvertVolumeKeys(it)) },
         )
         SettingsSwitchRow(
             title = "좌/우 탭 영역 반전",
@@ -1166,6 +1354,18 @@ private fun ViewerAndFilterCategoryContent(
             subtitle = "가로 펼침 또는 북 모드에서 자동으로 2페이지를 모아봅니다. 뷰어에서 직접 모드를 고르면 회전해도 유지됩니다.",
             checked = uiState.readerSettings.autoDoublePageOnUnfold,
             onCheckedChange = { onIntent(SettingsIntent.ToggleAutoDoublePageOnUnfold(it)) },
+        )
+        SettingsSwitchRow(
+            title = "양면 왼쪽→오른쪽 (LTR)",
+            subtitle = "양면 보기에서 페이지를 왼쪽에서 오른쪽 순서로 배치합니다.",
+            checked = uiState.readerSettings.doublePageLtr,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleDoublePageLtr(it)) },
+        )
+        SettingsSwitchRow(
+            title = "양면 표지 오프셋 (+1)",
+            subtitle = "표지를 단독으로 두지 않고 첫 페이지부터 2장씩 묶어 펼칩니다.",
+            checked = uiState.readerSettings.doublePageShiftOffset,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleDoublePageShiftOffset(it)) },
         )
     }
 
@@ -1358,6 +1558,13 @@ private fun NetworkCategoryContent(
                 },
             )
         }
+
+        SettingsSwitchRow(
+            title = "Wi-Fi 전용 오프라인 다운로드",
+            subtitle = "모바일 데이터 사용량을 절약하기 위해 Wi-Fi 연결 시에만 다운로드합니다.",
+            checked = uiState.readerSettings.downloadWifiOnly,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleDownloadWifiOnly(it)) },
+        )
     }
 }
 
@@ -1368,6 +1575,7 @@ private fun PrivacyCategoryContent(
     onOpenPinDialog: () -> Unit,
 ) {
     val haptics = LocalAppHaptics.current
+    val timeoutOptions = listOf(0, 30, 60, 300)
 
     SettingsSectionCard(title = "프라이버시 및 보안", icon = Icons.Rounded.Shield) {
         SettingsSwitchRow(
@@ -1378,9 +1586,21 @@ private fun PrivacyCategoryContent(
         )
         SettingsSwitchRow(
             title = "시크릿 모드",
-            subtitle = "활성화 시 읽기 기록과 검색 기록을 DB에 남기지 않습니다.",
+            subtitle = "활성화 시 읽기·검색 기록 및 이미지 디스크 캐시를 남기지 않습니다.",
             checked = uiState.privacySettings.incognitoMode,
             onCheckedChange = { onIntent(SettingsIntent.ToggleIncognito(it)) },
+        )
+        SettingsSwitchRow(
+            title = "알림에서 작품 제목 숨기기",
+            subtitle = "다운로드 및 번역 진행 알림의 제목을 일반 문구로 표시합니다.",
+            checked = uiState.privacySettings.hideNotificationTitles,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleHideNotificationTitles(it)) },
+        )
+        SettingsSwitchRow(
+            title = "앱 아이콘 · 이름 위장 (계산기)",
+            subtitle = "홈 화면 런처의 앱 이름과 아이콘을 '계산기'로 표시합니다.",
+            checked = uiState.privacySettings.disguiseAppIcon,
+            onCheckedChange = { onIntent(SettingsIntent.ToggleDisguiseAppIcon(it)) },
         )
         SettingsSwitchRow(
             title = "생체 인증 앱 잠금 (지문·안면)",
@@ -1388,6 +1608,22 @@ private fun PrivacyCategoryContent(
             checked = uiState.privacySettings.biometricLockEnabled,
             onCheckedChange = { onIntent(SettingsIntent.ToggleBiometricLock(it)) },
         )
+        if (uiState.privacySettings.isAppLockEnabled) {
+            Text("잠금 유예 시간 (백그라운드 전환 후)", style = MaterialTheme.typography.labelLarge)
+            ExpressiveConnectedToggleGroup(
+                options = timeoutOptions,
+                selected = timeoutOptions.minBy { kotlin.math.abs(it - uiState.privacySettings.lockTimeoutSeconds) },
+                labelProvider = { sec ->
+                    when (sec) {
+                        0 -> "즉시"
+                        30 -> "30초"
+                        60 -> "1분"
+                        else -> "5분"
+                    }
+                },
+                onSelect = { onIntent(SettingsIntent.SetLockTimeoutSeconds(it)) },
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilledTonalButton(
                 onClick = {
@@ -1482,6 +1718,137 @@ private fun DataAndAppCategoryContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("압축 파일(.cbz · .zip) 가져오기")
+        }
+    }
+
+    SettingsSectionCard(title = "WebDAV 클라우드 동기화", icon = Icons.Rounded.CloudSync) {
+        var davUrl by remember(uiState.webDavConfig.serverUrl) { mutableStateOf(uiState.webDavConfig.serverUrl) }
+        var davUser by remember(uiState.webDavConfig.username) { mutableStateOf(uiState.webDavConfig.username) }
+        var davPass by remember(uiState.webDavConfig.password) { mutableStateOf(uiState.webDavConfig.password) }
+        var davFile by remember(uiState.webDavConfig.remoteFileName) { mutableStateOf(uiState.webDavConfig.remoteFileName) }
+        var davAutoSync by remember(uiState.webDavConfig.autoSyncOnStart) { mutableStateOf(uiState.webDavConfig.autoSyncOnStart) }
+
+        Text(
+            text = "북마크, 읽기 기록, 블랙리스트, 용어집, 검색 프리셋을 NAS나 Nextcloud WebDAV에 양방향 병합 동기화합니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = davUrl,
+            onValueChange = { davUrl = it },
+            label = { Text("WebDAV 폴더 주소") },
+            placeholder = { Text("https://cloud.example.com/remote.php/dav/files/user/manga") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = davUser,
+                onValueChange = { davUser = it },
+                label = { Text("아이디") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = davPass,
+                onValueChange = { davPass = it },
+                label = { Text("비밀번호") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        OutlinedTextField(
+            value = davFile,
+            onValueChange = { davFile = it },
+            label = { Text("동기화 파일 이름") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        SettingsSwitchRow(
+            title = "앱 시작 시 자동 동기화",
+            subtitle = "백그라운드에서 원격 데이터와 조용히 병합합니다.",
+            checked = davAutoSync,
+            onCheckedChange = { davAutoSync = it },
+        )
+        if (uiState.webDavConfig.lastSyncedAtMillis > 0L) {
+            val formatted = remember(uiState.webDavConfig.lastSyncedAtMillis) {
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(uiState.webDavConfig.lastSyncedAtMillis))
+            }
+            Text("마지막 동기화: $formatted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        uiState.webDavStatusMessage?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.confirm()
+                    onIntent(SettingsIntent.SaveWebDavConfig(davUrl, davUser, davPass, davFile, davAutoSync))
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("저장")
+            }
+            OutlinedButton(
+                onClick = {
+                    haptics.click()
+                    onIntent(SettingsIntent.TestWebDavConnection(davUrl, davUser, davPass, davFile))
+                },
+                enabled = !uiState.isTestingWebDav && davUrl.isNotBlank(),
+                shape = ExpressiveShapeTokens.Pill,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (uiState.isTestingWebDav) "테스트 중..." else "연결 테스트")
+            }
+        }
+        Button(
+            onClick = {
+                haptics.confirm()
+                onIntent(SettingsIntent.SaveWebDavConfig(davUrl, davUser, davPass, davFile, davAutoSync))
+                onIntent(SettingsIntent.SyncWebDavNow)
+            },
+            enabled = !uiState.isSyncingWebDav && davUrl.isNotBlank(),
+            shape = ExpressiveShapeTokens.Pill,
+            elevation = ShadowlessDefaults.buttonElevation(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (uiState.isSyncingWebDav) "동기화 중..." else "지금 동기화")
+        }
+    }
+
+    SettingsSectionCard(title = "저장소 및 캐시 관리", icon = Icons.Rounded.Storage) {
+        val usage = uiState.storageUsage
+        StorageMetricRow("오프라인 만화", formatByteSize(usage.offlineGalleryBytes))
+        StorageMetricRow("이미지 캐시", formatByteSize(usage.imageCacheBytes))
+        StorageMetricRow("번역 모델", formatByteSize(usage.translationModelBytes))
+        StorageMetricRow("번역 캐시", "%,d페이지".format(usage.translationCachedPages))
+        StorageMetricRow("총 사용량", formatByteSize(usage.totalBytes))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    haptics.tick()
+                    onIntent(SettingsIntent.RefreshStorageUsage)
+                },
+                enabled = !uiState.isLoadingStorage,
+                shape = ExpressiveShapeTokens.Pill,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (uiState.isLoadingStorage) "계산 중..." else "다시 계산")
+            }
+            FilledTonalButton(
+                onClick = {
+                    haptics.confirm()
+                    onIntent(SettingsIntent.ClearImageCache)
+                },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("이미지 캐시 비우기")
+            }
         }
     }
 
@@ -1699,6 +2066,63 @@ private fun PinSetupDialog(
             TextButton(onClick = onDismiss) {
                 Text("취소")
             }
+        },
+    )
+}
+
+@Composable
+private fun StorageMetricRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun BackupPasswordDialog(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        tonalElevation = 0.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it.take(128) },
+                    label = { Text("비밀번호 (선택)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(password) },
+                shape = ExpressiveShapeTokens.Pill,
+                elevation = ShadowlessDefaults.buttonElevation(),
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소") }
         },
     )
 }

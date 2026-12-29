@@ -11,16 +11,23 @@ data class PageSlot(
 
 object SpreadLayoutCalculator {
 
-    fun buildSlots(pages: List<GalleryPage>, doublePageEnabled: Boolean): List<PageSlot> {
+    fun buildSlots(
+        pages: List<GalleryPage>,
+        doublePageEnabled: Boolean,
+        shiftCoverOffset: Boolean = false,
+    ): List<PageSlot> {
         if (pages.isEmpty()) return emptyList()
         if (!doublePageEnabled) {
             return pages.indices.map { PageSlot(listOf(it)) }
         }
 
         val slots = mutableListOf<PageSlot>()
-        slots.add(PageSlot(listOf(0)))
+        var index = 0
+        if (!shiftCoverOffset) {
+            slots.add(PageSlot(listOf(0)))
+            index = 1
+        }
 
-        var index = 1
         while (index < pages.size) {
             val current = pages[index]
             val next = pages.getOrNull(index + 1)

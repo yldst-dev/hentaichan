@@ -3,7 +3,7 @@ package com.hentaichan.app.data.update
 import android.content.Context
 import com.hentaichan.app.BuildConfig
 import com.hentaichan.app.data.preferences.SettingsRepository
-import com.hentaichan.app.data.remote.network.ApiOkHttpClient
+import com.hentaichan.app.data.remote.network.PlainOkHttpClient
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.AppUpdateRelease
 import com.hentaichan.app.domain.update.AppVersionComparator
@@ -22,7 +22,7 @@ import javax.inject.Singleton
 
 @Singleton
 class AppUpdateChecker @Inject constructor(
-    @ApiOkHttpClient private val okHttpClient: OkHttpClient,
+    @PlainOkHttpClient private val okHttpClient: OkHttpClient,
     private val settingsRepository: SettingsRepository,
     private val appUpdateInstaller: AppUpdateInstaller,
 ) {

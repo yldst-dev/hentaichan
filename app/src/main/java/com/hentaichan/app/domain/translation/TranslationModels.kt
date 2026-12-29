@@ -19,6 +19,20 @@ enum class HardwareAccelerationMode(val shortLabel: String) {
     CPU("CPU"),
 }
 
+enum class TranslationTone(val label: String, val promptInstruction: String) {
+    NATURAL("자연스러운 구어체", "concise, natural colloquial Korean matching tone, register, exclamations, and SFX"),
+    FAITHFUL("원문 충실", "accurate, literal-faithful Korean preserving exact nuances, honorifics, and exclamations"),
+    CASUAL("직설 · 반말 위주", "direct, punchy informal Korean dialogue without stiff honorifics unless clearly formal"),
+    LITERARY("서사 · 깔끔체", "clean, polished literary Korean suitable for narration and dialogue"),
+}
+
+enum class OverlayFontStyle(val label: String) {
+    DEFAULT_SANS("고딕 (기본)"),
+    BOLD_COMIC("굵은 만화체"),
+    SERIF("명조체"),
+    CLEAN_THIN("얇은 고딕"),
+}
+
 enum class LocalModelProfile(
     val displayName: String,
     val description: String,
@@ -171,6 +185,14 @@ data class LocalTranslationSettings(
     val codexOAuthEmail: String = "",
     val openRouterApiKey: String = "",
     val openRouterModel: String = DEFAULT_OPENROUTER_MODEL,
+    val translationTone: TranslationTone = TranslationTone.NATURAL,
+    val customPromptSuffix: String = "",
+    val autoTranslateNonKorean: Boolean = false,
+    val overlayFontStyle: OverlayFontStyle = OverlayFontStyle.DEFAULT_SANS,
+    val overlayFontScale: Float = 1.0f,
+    val overlayStrokeWidth: Float = 0f,
+    val overlayOpacity: Float = 0.96f,
+    val overlayEllipticalMask: Boolean = true,
 ) {
     val activeVisionModel: String
         get() = when (codexGatewaySource) {
@@ -192,25 +214,30 @@ data class LocalTranslationSettings(
         }
 
     fun modelSignature(socFamily: NpuSocFamily = NpuSocFamily.GENERIC_ARM64): String {
+        val confTag = (confidenceThreshold * 100f).toInt()
+        val toneTag = translationTone.name.lowercase()
+        val promptHash = customPromptSuffix.trim().takeIf { it.isNotEmpty() }?.hashCode() ?: 0
+        val suffix = ":c$confTag:$toneTag:$promptHash"
         if (backendMode == TranslationBackendMode.CODEX_GATEWAY) {
             return when (codexGatewaySource) {
                 CodexGatewaySource.OPENROUTER -> {
                     val normalizedModel = openRouterModel.trim().lowercase().ifBlank { DEFAULT_OPENROUTER_MODEL }
-                    "openrouter_vision:$normalizedModel"
+                    "openrouter_vision:$normalizedModel$suffix"
                 }
                 CodexGatewaySource.EMBEDDED, CodexGatewaySource.EXTERNAL -> {
                     val normalizedModel = codexModel.trim().lowercase().ifBlank { DEFAULT_CODEX_MODEL }
-                    "codex_vision:$normalizedModel"
+                    "codex_vision:$normalizedModel$suffix"
                 }
             }
         }
-        return when (selectedProfile) {
+        val base = when (selectedProfile) {
             LocalModelProfile.CUSTOM_LOCAL ->
                 "custom:${customModelDisplayName.ifBlank { "local" }}"
             LocalModelProfile.NPU_NATIVE ->
                 "npu:${DeviceAcceleratorDetector.npuArtifactFor(socFamily)?.id ?: "qwen3_0_6b"}"
             else -> selectedProfile.name.lowercase()
         }
+        return "$base$suffix"
     }
 
     companion object {

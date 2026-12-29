@@ -118,6 +118,30 @@ class SignedUrlCacheTest {
         assertEquals("new", secondReq.requestUrl?.queryParameter("md5"))
     }
 
+    @Test
+    fun lruEvictionBoundsGalleryAndUrlIndexSize() {
+        val now = AtomicLong(1_000_000L)
+        val cache = SignedUrlCache(
+            detailFetcher = { sampleDetail(it, now.get() + 3600L, "t") },
+            clockEpochSeconds = { now.get() },
+            maxEntries = 3,
+        )
+        for (gid in 1L..4L) {
+            cache.put(
+                sampleDetail(
+                    galleryId = gid,
+                    expiresAt = now.get() + 3600L,
+                    token = "t$gid",
+                    customUrl = "https://cdn.example.invalid/storage/$gid/page.webp?md5=t$gid&expires=1003600",
+                ),
+            )
+        }
+        assertEquals(3, cache.cachedGalleryCount())
+        assertNull(cache.getCached(1L))
+        assertTrue(cache.getCached(4L) != null)
+        assertTrue(cache.indexedUrlCount() <= 6)
+    }
+
     private fun sampleDetail(
         galleryId: Long,
         expiresAt: Long,

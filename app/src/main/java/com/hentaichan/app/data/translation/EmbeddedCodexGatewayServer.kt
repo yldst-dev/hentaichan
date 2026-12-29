@@ -35,6 +35,9 @@ import java.net.InetSocketAddress
 import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -87,6 +90,12 @@ class EmbeddedCodexGatewayServer internal constructor(
     private val _state = MutableStateFlow<EmbeddedGatewayState>(EmbeddedGatewayState.Stopped)
     val state: StateFlow<EmbeddedGatewayState> = _state.asStateFlow()
 
+    @Volatile
+    private var activeSessionToken: String = ""
+
+    val sessionToken: String
+        get() = activeSessionToken
+
     fun ensureStarted(): String {
         synchronized(lifecycleLock) {
             val active = serverSocket
@@ -96,6 +105,7 @@ class EmbeddedCodexGatewayServer internal constructor(
                 return url
             }
 
+            activeSessionToken = generateSessionToken()
             val bound = bindLoopbackSocket()
             serverSocket = bound
             val baseUrl = "http://127.0.0.1:${bound.localPort}/v1"
@@ -127,6 +137,7 @@ class EmbeddedCodexGatewayServer internal constructor(
             acceptJob = null
             runCatching { serverSocket?.close() }
             serverSocket = null
+            activeSessionToken = ""
             _state.value = EmbeddedGatewayState.Stopped
         }
     }
@@ -159,6 +170,9 @@ class EmbeddedCodexGatewayServer internal constructor(
                 when {
                     request.method == "GET" && (path == "/health" || path == "/") -> {
                         writeJsonResponse(output, 200, """{"status":"ok","gateway":"embedded-codex"}""")
+                    }
+                    !isAuthorizedClient(request.headers) -> {
+                        writeErrorJson(output, 401, "로컬 게이트웨이 세션 인증에 실패했습니다.")
                     }
                     request.method == "GET" && (path == "/v1/models" || path == "/models") -> {
                         forwardModelsRequest(output)
@@ -453,6 +467,7 @@ class EmbeddedCodexGatewayServer internal constructor(
         val path = parts[1]
 
         var contentLength = 0
+        val headers = HashMap<String, String>()
         while (true) {
             val line = readAsciiLine(input) ?: break
             if (line.isEmpty()) break
@@ -460,6 +475,7 @@ class EmbeddedCodexGatewayServer internal constructor(
             if (colon > 0) {
                 val name = line.substring(0, colon).trim().lowercase()
                 val value = line.substring(colon + 1).trim()
+                headers[name] = value
                 if (name == "content-length") {
                     contentLength = value.toIntOrNull()?.coerceIn(0, MAX_REQUEST_BODY_BYTES) ?: 0
                 }
@@ -482,8 +498,26 @@ class EmbeddedCodexGatewayServer internal constructor(
         return LocalHttpRequest(
             method = method,
             path = path,
+            headers = headers,
             bodyText = bodyBytes.toString(Charsets.UTF_8),
         )
+    }
+
+    private fun isAuthorizedClient(headers: Map<String, String>): Boolean {
+        val expected = activeSessionToken
+        if (expected.isEmpty()) return false
+        val provided = headers[SESSION_TOKEN_HEADER.lowercase()]?.trim().orEmpty()
+        if (provided.isEmpty()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.US_ASCII),
+            provided.toByteArray(Charsets.US_ASCII),
+        )
+    }
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     }
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
@@ -573,11 +607,13 @@ class EmbeddedCodexGatewayServer internal constructor(
     private data class LocalHttpRequest(
         val method: String,
         val path: String,
+        val headers: Map<String, String>,
         val bodyText: String,
     )
 
     companion object {
         const val DEFAULT_PORT = 18317
+        const val SESSION_TOKEN_HEADER = "X-Gateway-Token"
         private const val MAX_REQUEST_BODY_BYTES = 12 * 1024 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)

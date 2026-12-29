@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,13 +38,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -51,6 +57,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,10 +67,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberRangeSliderState
@@ -71,6 +80,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +103,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -110,6 +121,7 @@ import com.hentaichan.app.presentation.common.ExpressiveSearchBar
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.SearchReturnContext
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
+import com.hentaichan.app.presentation.common.ShadowlessSnackbar
 import com.hentaichan.app.presentation.common.koreanLabel
 import com.hentaichan.app.presentation.common.languageDisplayLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
@@ -134,7 +146,9 @@ fun ExploreScreen(
     val galleries = viewModel.galleriesFlow.collectAsLazyPagingItems()
     val focusManager = LocalFocusManager.current
     val haptics = LocalAppHaptics.current
+    val snackbarHostState = remember { SnackbarHostState() }
     var searchFocused by remember { mutableStateOf(false) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = uiState.returnContext != null) {
         haptics.tick()
@@ -143,8 +157,10 @@ fun ExploreScreen(
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
-            if (effect is ExploreEffect.NavigateBackToGallery) {
-                onReturnToGallery(effect.galleryId)
+            when (effect) {
+                is ExploreEffect.NavigateBackToGallery -> onReturnToGallery(effect.galleryId)
+                is ExploreEffect.OpenGalleryById -> onGalleryClick(effect.galleryId)
+                is ExploreEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
     }
@@ -157,24 +173,26 @@ fun ExploreScreen(
         else -> 4
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
-        ExploreSearchHeader(
-            uiState = uiState,
-            searchFocused = searchFocused,
-            isPrivacyModeActive = isPrivacyModeActive,
-            onTogglePrivacyMode = onTogglePrivacyMode,
-            onTriggerPrivacyShield = onTriggerPrivacyShield,
-            onFocusChange = { searchFocused = it },
-            onSubmit = {
-                focusManager.clearFocus()
-                viewModel.onIntent(ExploreIntent.SubmitSearchInput)
-            },
-            onIntent = viewModel::onIntent,
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            ExploreSearchHeader(
+                uiState = uiState,
+                searchFocused = searchFocused,
+                isPrivacyModeActive = isPrivacyModeActive,
+                onTogglePrivacyMode = onTogglePrivacyMode,
+                onTriggerPrivacyShield = onTriggerPrivacyShield,
+                onFocusChange = { searchFocused = it },
+                onSubmit = {
+                    focusManager.clearFocus()
+                    viewModel.onIntent(ExploreIntent.SubmitSearchInput)
+                },
+                onOpenSavePreset = { showSavePresetDialog = true },
+                onIntent = viewModel::onIntent,
+            )
 
         AnimatedVisibility(
             visible = uiState.isSuggestionsVisible && uiState.suggestions.isNotEmpty(),
@@ -288,20 +306,69 @@ fun ExploreScreen(
             }
         }
 
-        ExploreGalleryGrid(
-            galleries = galleries,
-            columns = columns,
-            thumbServerUrl = uiState.thumbServerUrl,
-            onGalleryClick = onGalleryClick,
-            onRefresh = {
-                haptics.gestureStart()
-                galleries.refresh()
+            ExploreGalleryGrid(
+                galleries = galleries,
+                columns = columns,
+                thumbServerUrl = uiState.thumbServerUrl,
+                bookmarkedGalleryIds = uiState.bookmarkedGalleryIds,
+                offlineGalleryIds = uiState.offlineGalleryIds,
+                readGalleryIds = uiState.readGalleryIds,
+                disableDiskCache = uiState.isIncognitoMode,
+                onGalleryClick = onGalleryClick,
+                onRefresh = {
+                    haptics.gestureStart()
+                    galleries.refresh()
+                },
+                onRetry = {
+                    haptics.click()
+                    galleries.retry()
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            snackbar = { ShadowlessSnackbar(it) },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
+    }
+
+    if (showSavePresetDialog) {
+        var presetName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            title = { Text("현재 검색 프리셋 저장") },
+            text = {
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it.take(40) },
+                    label = { Text("프리셋 이름") },
+                    placeholder = { Text("예: 한국어 순애 인기순") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             },
-            onRetry = {
-                haptics.click()
-                galleries.retry()
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (presetName.isNotBlank()) {
+                            haptics.confirm()
+                            viewModel.onIntent(ExploreIntent.SaveSearchPreset(presetName))
+                            showSavePresetDialog = false
+                        }
+                    },
+                    shape = ExpressiveShapeTokens.Pill,
+                    elevation = ShadowlessDefaults.buttonElevation(),
+                ) {
+                    Text("저장")
+                }
             },
-            modifier = Modifier.weight(1f),
+            dismissButton = {
+                TextButton(onClick = { showSavePresetDialog = false }) { Text("취소") }
+            },
         )
     }
 
@@ -315,7 +382,7 @@ fun ExploreScreen(
             onReset = { viewModel.onIntent(ExploreIntent.ResetFilters) },
             onToggleMasterFilter = { viewModel.onIntent(ExploreIntent.ToggleMasterFilter(it)) },
             onSetAllMasterFilters = { viewModel.onIntent(ExploreIntent.SetAllMasterFilters(it)) },
-            onApply = { categories, sort, uploader, minViews, maxViews, minRating, maxRating, minPages, maxPages ->
+            onApply = { categories, sort, uploader, minViews, maxViews, minRating, maxRating, minPages, maxPages, startDate, endDate ->
                 viewModel.onIntent(
                     ExploreIntent.ApplyFilters(
                         categories = categories,
@@ -327,6 +394,8 @@ fun ExploreScreen(
                         maxRating = maxRating,
                         minPages = minPages,
                         maxPages = maxPages,
+                        startDateEpochSeconds = startDate,
+                        endDateEpochSeconds = endDate,
                     ),
                 )
             },
@@ -343,6 +412,7 @@ private fun ExploreSearchHeader(
     onTriggerPrivacyShield: () -> Unit,
     onFocusChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
+    onOpenSavePreset: () -> Unit,
     onIntent: (ExploreIntent) -> Unit,
 ) {
     val haptics = LocalAppHaptics.current
@@ -364,7 +434,7 @@ private fun ExploreSearchHeader(
 
         ExpressiveSearchBar(
             query = uiState.searchInput,
-            placeholder = "태그 또는 작품 검색",
+            placeholder = "태그, 제목, #번호 또는 URL 검색",
             hasActiveFilters = uiState.queryState.hasActiveAdvancedFilters ||
                 uiState.enabledMasterFilters.isNotEmpty(),
             isPrivacyModeActive = isPrivacyModeActive,
@@ -413,6 +483,60 @@ private fun ExploreSearchHeader(
         )
 
         AnimatedVisibility(
+            visible = uiState.savedPresets.isNotEmpty() || searchFocused,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                item(key = "save_preset_btn") {
+                    AssistChip(
+                        onClick = onOpenSavePreset,
+                        label = { Text("검색 저장") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        shape = ExpressiveShapeTokens.Pill,
+                    )
+                }
+                items(uiState.savedPresets, key = { "preset_${it.id}" }) { preset ->
+                    Surface(
+                        shape = ExpressiveShapeTokens.Pill,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(ExpressiveShapeTokens.Pill)
+                            .clickable { onIntent(ExploreIntent.ApplySearchPreset(preset)) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = preset.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "프리셋 삭제",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .clickable { onIntent(ExploreIntent.DeleteSearchPreset(preset.id)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
             visible = searchFocused && uiState.searchInput.isEmpty() && uiState.recentSearches.isNotEmpty(),
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
@@ -422,7 +546,12 @@ private fun ExploreSearchHeader(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(uiState.recentSearches.take(8), key = { "recent_$it" }) { recent ->
+                item(key = "clear_recent") {
+                    TextButton(onClick = { onIntent(ExploreIntent.ClearRecentSearches) }) {
+                        Text("기록 지우기", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                items(uiState.recentSearches.take(10), key = { "recent_$it" }) { recent ->
                     AssistChip(
                         onClick = { onIntent(ExploreIntent.ApplyRecentSearch(recent)) },
                         label = {
@@ -437,6 +566,15 @@ private fun ExploreSearchHeader(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "검색어 삭제",
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .clickable { onIntent(ExploreIntent.RemoveRecentSearch(recent)) },
                             )
                         },
                         shape = ExpressiveShapeTokens.Pill,
@@ -764,12 +902,19 @@ private fun ExploreGalleryGrid(
     galleries: LazyPagingItems<Gallery>,
     columns: Int,
     thumbServerUrl: String,
+    bookmarkedGalleryIds: Set<Long>,
+    offlineGalleryIds: Set<Long>,
+    readGalleryIds: Set<Long>,
+    disableDiskCache: Boolean,
     onGalleryClick: (Long) -> Unit,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isRefreshing = galleries.loadState.refresh is LoadState.Loading && galleries.itemCount > 0
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    val showScrollTop by remember { derivedStateOf { gridState.firstVisibleItemIndex >= 4 } }
 
     when (val refreshState = galleries.loadState.refresh) {
         is LoadState.Loading if galleries.itemCount == 0 -> {
@@ -814,61 +959,87 @@ private fun ExploreGalleryGrid(
                     modifier = modifier,
                 )
             } else {
-                PullToRefreshBox(
-                    isRefreshing = isRefreshing,
-                    onRefresh = onRefresh,
-                    modifier = modifier.fillMaxSize(),
-                ) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 4.dp,
-                            bottom = 20.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Box(modifier = modifier.fillMaxSize()) {
+                    PullToRefreshBox(
+                        isRefreshing = isRefreshing,
+                        onRefresh = onRefresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(
-                            count = galleries.itemCount,
-                            key = { index -> galleries.peek(index)?.id ?: "slot_$index" },
-                        ) { index ->
-                            val gallery = galleries[index] ?: return@items
-                            GalleryGridCard(
-                                gallery = gallery,
-                                thumbUrl = gallery.coverThumbnailUrl(thumbServerUrl),
-                                onClick = { onGalleryClick(gallery.id) },
-                            )
-                        }
-
-                        if (galleries.loadState.append is LoadState.Loading) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 18.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    ContainedLoadingIndicator()
-                                }
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(columns),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(
+                                count = galleries.itemCount,
+                                key = { index -> galleries.peek(index)?.id ?: "slot_$index" },
+                            ) { index ->
+                                val gallery = galleries[index] ?: return@items
+                                GalleryGridCard(
+                                    gallery = gallery,
+                                    thumbUrl = gallery.coverThumbnailUrl(thumbServerUrl),
+                                    isBookmarked = gallery.id in bookmarkedGalleryIds,
+                                    isOffline = gallery.id in offlineGalleryIds,
+                                    isRead = gallery.id in readGalleryIds,
+                                    disableDiskCache = disableDiskCache,
+                                    onClick = { onGalleryClick(gallery.id) },
+                                )
                             }
-                        }
 
-                        if (galleries.loadState.append is LoadState.Error) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    OutlinedButton(onClick = onRetry, shape = ExpressiveShapeTokens.Pill) {
-                                        Text("더 불러오기 재시도")
+                            if (galleries.loadState.append is LoadState.Loading) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 18.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        ContainedLoadingIndicator()
                                     }
                                 }
                             }
+
+                            if (galleries.loadState.append is LoadState.Error) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        OutlinedButton(onClick = onRetry, shape = ExpressiveShapeTokens.Pill) {
+                                            Text("더 불러오기 재시도")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showScrollTop,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = { scope.launch { gridState.animateScrollToItem(0) } },
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            elevation = ShadowlessDefaults.fabElevation(),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "맨 위로")
                         }
                     }
                 }
@@ -881,17 +1052,24 @@ private fun ExploreGalleryGrid(
 private fun GalleryGridCard(
     gallery: Gallery,
     thumbUrl: String,
+    isBookmarked: Boolean,
+    isOffline: Boolean,
+    isRead: Boolean,
+    disableDiskCache: Boolean,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val languageTag = remember(gallery.tags) {
         gallery.tags.firstOrNull { it.namespace == "language" && it.name != "translated" }?.name
     }
-    val thumbRequest = remember(context, thumbUrl) {
+    val thumbRequest = remember(context, thumbUrl, disableDiskCache) {
         ImageRequest.Builder(context)
             .data(thumbUrl)
             .precision(Precision.INEXACT)
             .crossfade(120)
+            .apply {
+                if (disableDiskCache) diskCachePolicy(CachePolicy.DISABLED)
+            }
             .build()
     }
     val cardShape = RoundedCornerShape(24.dp)
@@ -972,6 +1150,66 @@ private fun GalleryGridCard(
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 maxLines = 1,
                             )
+                        }
+                    }
+                }
+
+                if (isBookmarked || isOffline || isRead) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isBookmarked) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                                modifier = Modifier.size(22.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bookmark,
+                                        contentDescription = "북마크됨",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (isOffline) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                                modifier = Modifier.size(22.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DownloadDone,
+                                        contentDescription = "오프라인 저장됨",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (isRead && !isBookmarked && !isOffline) {
+                            Surface(
+                                shape = ExpressiveShapeTokens.Pill,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier.height(22.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "열람",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1094,11 +1332,15 @@ private fun ExploreFilterBottomSheet(
         Int?,
         Int?,
         Int?,
+        Long?,
+        Long?,
     ) -> Unit,
 ) {
     var selectedCategories by remember(queryState) { mutableStateOf(queryState.categories) }
     var selectedSort by remember(queryState) { mutableStateOf(queryState.sort) }
     var uploader by remember(queryState) { mutableStateOf(queryState.uploader.orEmpty()) }
+    var startDateEpoch by remember(queryState) { mutableStateOf(queryState.startDateEpochSeconds) }
+    var endDateEpoch by remember(queryState) { mutableStateOf(queryState.endDateEpochSeconds) }
     val haptics = LocalAppHaptics.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -1149,12 +1391,17 @@ private fun ExploreFilterBottomSheet(
         0f..VIEWS_FILTER_STOPS.lastIndex.toFloat(),
     )
 
-    val sortOptions = listOf(
-        SearchSort.ID_DESC,
-        SearchSort.ID_ASC,
-        SearchSort.POPULAR,
-        SearchSort.RANDOM,
-    )
+    val sortOptions = SearchSort.entries
+    val nowSec = remember { System.currentTimeMillis() / 1000L }
+    val datePresets = remember(nowSec) {
+        listOf(
+            "전체" to (null as Long?),
+            "최근 7일" to (nowSec - 7L * 86400L),
+            "최근 30일" to (nowSec - 30L * 86400L),
+            "최근 90일" to (nowSec - 90L * 86400L),
+            "최근 1년" to (nowSec - 365L * 86400L),
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1200,12 +1447,48 @@ private fun ExploreFilterBottomSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("정렬 기준", style = MaterialTheme.typography.titleSmall)
-                ExpressiveConnectedToggleGroup(
-                    options = sortOptions,
-                    selected = selectedSort,
-                    labelProvider = { it.koreanLabel() },
-                    onSelect = { selectedSort = it },
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    sortOptions.forEach { option ->
+                        FilterChip(
+                            selected = selectedSort == option,
+                            onClick = {
+                                haptics.tick()
+                                selectedSort = option
+                            },
+                            label = { Text(option.koreanLabel()) },
+                            shape = ExpressiveShapeTokens.Pill,
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("게시 기간", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    datePresets.forEach { (label, presetStart) ->
+                        val isSelected = if (presetStart == null) {
+                            startDateEpoch == null && endDateEpoch == null
+                        } else {
+                            startDateEpoch != null && kotlin.math.abs(startDateEpoch!! - presetStart) < 86400L
+                        }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                haptics.tick()
+                                startDateEpoch = presetStart
+                                endDateEpoch = null
+                            },
+                            label = { Text(label) },
+                            shape = ExpressiveShapeTokens.Pill,
+                        )
+                    }
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1416,6 +1699,8 @@ private fun ExploreFilterBottomSheet(
                             appliedMaxRating,
                             appliedMinPages,
                             appliedMaxPages,
+                            startDateEpoch,
+                            endDateEpoch,
                         )
                     }
                 },

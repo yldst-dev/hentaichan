@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -95,11 +99,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Size
@@ -146,7 +153,7 @@ fun DetailScreen(
         }
     }
 
-    LaunchedEffect(uiState.detail?.gallery?.id, uiState.lastReadPage) {
+    LaunchedEffect(uiState.detail?.gallery?.id, uiState.lastReadPage, uiState.isIncognitoMode) {
         val pages = uiState.detail?.pages ?: return@LaunchedEffect
         if (pages.isEmpty()) return@LaunchedEffect
         val imageLoader = SingletonImageLoader.get(context)
@@ -158,6 +165,9 @@ fun DetailScreen(
                 .data(page.image.url)
                 .precision(Precision.INEXACT)
                 .size(Size(2200, 3200))
+                .apply {
+                    if (uiState.isIncognitoMode) diskCachePolicy(CachePolicy.DISABLED)
+                }
                 .build()
             imageLoader.enqueue(request)
         }
@@ -266,6 +276,10 @@ fun DetailScreen(
                         detail = uiState.detail!!,
                         useTwoColumnLayout = !isEmbeddedPane && foldPosture.supportsTwoPane,
                         onOpenNewerVersion = onOpenGallery,
+                        onOpenPage = { pageIdx ->
+                            haptics.click()
+                            onOpenReader(uiState.detail!!.gallery.id, pageIdx)
+                        },
                         onCopyGalleryId = { id ->
                             copyGalleryIdToClipboard(context, id)
                             haptics.confirm()
@@ -289,6 +303,10 @@ fun DetailScreen(
                         onBookmark = {
                             haptics.click()
                             viewModel.onIntent(DetailIntent.OpenBookmarkSheet)
+                        },
+                        onPreTranslate = {
+                            haptics.confirm()
+                            viewModel.onIntent(DetailIntent.StartPreTranslate)
                         },
                         onDownload = {
                             haptics.confirm()
@@ -348,7 +366,7 @@ fun DetailScreen(
             onDismiss = { viewModel.onIntent(DetailIntent.CloseBookmarkSheet) },
             onToggleFolder = { viewModel.onIntent(DetailIntent.ToggleFolderBookmark(it)) },
             onCreateFolder = { viewModel.onIntent(DetailIntent.CreateFolderAndBookmark(it)) },
-            onBookmarkArtist = { viewModel.onIntent(DetailIntent.BookmarkArtist) },
+            onBookmarkTargetTag = { viewModel.onIntent(DetailIntent.BookmarkTargetTag(it)) },
         )
     }
 }
@@ -360,6 +378,7 @@ private fun DetailContent(
     detail: GalleryDetail,
     useTwoColumnLayout: Boolean,
     onOpenNewerVersion: (Long) -> Unit,
+    onOpenPage: (Int) -> Unit,
     onCopyGalleryId: (Long) -> Unit,
     onIntent: (DetailIntent) -> Unit,
     modifier: Modifier = Modifier,
@@ -411,6 +430,14 @@ private fun DetailContent(
                     localizedTags = uiState.localizedTags,
                     onTagClick = { onIntent(DetailIntent.OpenTagMenu(it)) },
                 )
+                if (detail.pages.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailPagePreviewSection(
+                        detail = detail,
+                        disableDiskCache = uiState.isIncognitoMode,
+                        onOpenPage = onOpenPage,
+                    )
+                }
                 Spacer(
                     modifier = Modifier
                         .navigationBarsPadding()
@@ -444,6 +471,15 @@ private fun DetailContent(
             localizedTags = uiState.localizedTags,
             onTagClick = { onIntent(DetailIntent.OpenTagMenu(it)) },
         )
+
+        if (detail.pages.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DetailPagePreviewSection(
+                detail = detail,
+                disableDiskCache = uiState.isIncognitoMode,
+                onOpenPage = onOpenPage,
+            )
+        }
 
         Spacer(
             modifier = Modifier
@@ -504,8 +540,15 @@ private fun DetailHeaderMetadataSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            val coverContext = LocalContext.current
+            val coverRequest = remember(coverContext, coverModel, uiState.isIncognitoMode) {
+                ImageRequest.Builder(coverContext)
+                    .data(coverModel)
+                    .apply { if (uiState.isIncognitoMode) diskCachePolicy(CachePolicy.DISABLED) }
+                    .build()
+            }
             AsyncImage(
-                model = coverModel,
+                model = coverRequest,
                 contentDescription = gallery.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -609,6 +652,46 @@ private fun DetailHeaderMetadataSection(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                val metaParts = remember(gallery.views, gallery.postedAtMillis) {
+                    buildList {
+                        if (gallery.views > 0L) add("조회 %,d".format(Locale.US, gallery.views))
+                        if (gallery.postedAtMillis > 0L) {
+                            add(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(gallery.postedAtMillis)))
+                        }
+                    }.joinToString(" · ")
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                val versionLinks = remember(gallery.parentGid, gallery.firstGid, gallery.id) {
+                    buildList {
+                        gallery.parentGid?.takeIf { it > 0L && it != gallery.id }?.let { add("이전 버전 #$it" to it) }
+                        gallery.firstGid?.takeIf { it > 0L && it != gallery.id && it != gallery.parentGid }?.let {
+                            add("최초 버전 #$it" to it)
+                        }
+                    }
+                }
+                if (versionLinks.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        versionLinks.forEach { (label, targetGid) ->
+                            AssistChip(
+                                onClick = { onOpenNewerVersion(targetGid) },
+                                label = { Text(label) },
+                                leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                shape = ExpressiveShapeTokens.Pill,
+                            )
+                        }
+                    }
                 }
 
                 gallery.uploader?.takeIf { it.isNotBlank() }?.let { uploader ->
@@ -716,12 +799,141 @@ private fun DetailTagsSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun DetailPagePreviewSection(
+    detail: GalleryDetail,
+    disableDiskCache: Boolean,
+    onOpenPage: (Int) -> Unit,
+) {
+    val context = LocalContext.current
+    var expanded by remember(detail.gallery.id) { mutableStateOf(false) }
+    val previewCount = if (expanded) detail.pages.size else minOf(detail.pages.size, 18)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "페이지 미리보기 (${detail.pages.size}페이지)",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (detail.pages.size > 18) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "접기" else "전체 보기")
+                }
+            }
+        }
+
+        if (!expanded) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(detail.pages.take(previewCount), key = { it.index }) { page ->
+                    val req = remember(context, page.thumbnail.url, disableDiskCache) {
+                        ImageRequest.Builder(context)
+                            .data(page.thumbnail.url)
+                            .precision(Precision.INEXACT)
+                            .apply { if (disableDiskCache) diskCachePolicy(CachePolicy.DISABLED) }
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(86.dp)
+                            .aspectRatio(0.72f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable { onOpenPage(page.index) },
+                    ) {
+                        AsyncImage(
+                            model = req,
+                            contentDescription = "${page.index + 1}페이지",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Surface(
+                            shape = ExpressiveShapeTokens.Pill,
+                            color = Color.Black.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp),
+                        ) {
+                            Text(
+                                text = "${page.index + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            val chunked = remember(detail.pages) { detail.pages.chunked(4) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                chunked.forEach { rowPages ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPages.forEach { page ->
+                            val req = remember(context, page.thumbnail.url, disableDiskCache) {
+                                ImageRequest.Builder(context)
+                                    .data(page.thumbnail.url)
+                                    .precision(Precision.INEXACT)
+                                    .apply { if (disableDiskCache) diskCachePolicy(CachePolicy.DISABLED) }
+                                    .build()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(0.72f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable { onOpenPage(page.index) },
+                            ) {
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = "${page.index + 1}페이지",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Surface(
+                                    shape = ExpressiveShapeTokens.Pill,
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp),
+                                ) {
+                                    Text(
+                                        text = "${page.index + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                        repeat(4 - rowPages.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun DetailBottomActionBar(
     uiState: DetailUiState,
     detail: GalleryDetail,
     isEmbeddedPane: Boolean,
     onRead: () -> Unit,
     onBookmark: () -> Unit,
+    onPreTranslate: () -> Unit,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -795,6 +1007,14 @@ private fun DetailBottomActionBar(
                         imageVector = if (uiState.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                         contentDescription = "북마크",
                     )
+                }
+
+                FilledTonalIconButton(
+                    onClick = onPreTranslate,
+                    enabled = canRead,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Rounded.Translate, contentDescription = "전체 사전 번역")
                 }
 
                 FilledTonalIconButton(
@@ -878,14 +1098,14 @@ private fun TagContextMenuBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun BookmarkFolderBottomSheet(
     uiState: DetailUiState,
     onDismiss: () -> Unit,
     onToggleFolder: (Long) -> Unit,
     onCreateFolder: (String) -> Unit,
-    onBookmarkArtist: () -> Unit,
+    onBookmarkTargetTag: (GalleryTag) -> Unit,
 ) {
     var newFolderName by remember { mutableStateOf("") }
     val haptics = LocalAppHaptics.current
@@ -962,17 +1182,30 @@ private fun BookmarkFolderBottomSheet(
                 }
             }
 
-            val hasArtist = uiState.detail?.gallery?.tags?.any { it.namespace == "artist" } == true
-            if (hasArtist) {
-                OutlinedButton(
-                    onClick = {
-                        haptics.confirm()
-                        onBookmarkArtist()
-                    },
-                    shape = ExpressiveShapeTokens.Pill,
-                    modifier = Modifier.fillMaxWidth(),
+            val quickBookmarkTags = remember(uiState.detail) {
+                uiState.detail?.gallery?.tags
+                    ?.filter { it.namespace in setOf("artist", "group", "parody") }
+                    ?.take(10)
+                    .orEmpty()
+            }
+            if (quickBookmarkTags.isNotEmpty()) {
+                Text("작가 · 그룹 · 원작 북마크", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("작가도 북마크에 추가")
+                    quickBookmarkTags.forEach { tag ->
+                        val label = uiState.localizedTags[tag.canonical]?.takeIf { it.isNotBlank() }
+                            ?: TagFallbackTranslator.cleanTagText(tag.name)
+                        AssistChip(
+                            onClick = {
+                                haptics.confirm()
+                                onBookmarkTargetTag(tag)
+                            },
+                            label = { Text("${namespaceKoreanLabel(tag.namespace)}: $label") },
+                            shape = ExpressiveShapeTokens.Pill,
+                        )
+                    }
                 }
             }
 

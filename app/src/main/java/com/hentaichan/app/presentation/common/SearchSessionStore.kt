@@ -208,8 +208,10 @@ class SearchSessionStore @Inject constructor(
             _queryState.collect { state ->
                 val snapshot = state.toSavedExploreQuery()
                 if (snapshot != lastPersisted) {
-                    settingsRepository.saveExploreQuery(snapshot)
-                    lastPersisted = snapshot
+                    if (!settingsRepository.isIncognitoEnabled()) {
+                        settingsRepository.saveExploreQuery(snapshot)
+                        lastPersisted = snapshot
+                    }
                 }
             }
         }
@@ -366,6 +368,15 @@ class SearchSessionStore @Inject constructor(
                 sort = SearchSort.ID_DESC,
                 revision = current.revision + 1L,
             )
+        }
+    }
+
+    fun applySavedQuery(saved: SavedExploreQuery) {
+        hasLocalMutation = true
+        _returnContext.value = null
+        val restored = saved.toExploreQueryState()
+        _queryState.update { current ->
+            restored.copy(revision = current.revision + 1L)
         }
     }
 

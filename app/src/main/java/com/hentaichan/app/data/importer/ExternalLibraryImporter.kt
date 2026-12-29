@@ -14,21 +14,26 @@ import com.hentaichan.app.data.local.entity.BookmarkEntity
 import com.hentaichan.app.data.local.entity.BookmarkFolderEntity
 import com.hentaichan.app.data.local.entity.OfflineGalleryEntity
 import com.hentaichan.app.data.local.entity.OfflinePageEntity
+import com.hentaichan.app.data.remote.dto.GalleryTagDto
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.worker.OfflineStorageManager
+import com.hentaichan.app.domain.importer.ComicInfoParser
 import com.hentaichan.app.domain.importer.ExternalBookmarkParseResult
 import com.hentaichan.app.domain.importer.ExternalBookmarkParser
 import com.hentaichan.app.domain.importer.ExternalImportProgress
 import com.hentaichan.app.domain.importer.ExternalImportSummary
 import com.hentaichan.app.domain.importer.ImportedBookmarkRecord
 import com.hentaichan.app.domain.importer.NaturalOrderComparator
+import com.hentaichan.app.domain.importer.ParsedComicInfo
 import com.hentaichan.app.domain.model.BookmarkType
 import com.hentaichan.app.domain.model.DownloadStatus
 import com.hentaichan.app.domain.model.GalleryCategory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -345,6 +350,7 @@ class ExternalLibraryImporter @Inject constructor(
         stagingDir.mkdirs()
 
         val extractedEntries = mutableListOf<Pair<String, File>>()
+        var parsedComicInfo: ParsedComicInfo? = null
         try {
             context.contentResolver.openInputStream(uri)?.use { raw ->
                 ZipInputStream(raw).use { zip ->
@@ -352,14 +358,20 @@ class ExternalLibraryImporter @Inject constructor(
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         try {
-                            if (!entry.isDirectory && ExternalBookmarkParser.isSupportedImageName(entry.name)) {
-                                val ext = ExternalBookmarkParser.imageExtensionOf(entry.name)
-                                val staged = File(stagingDir, "raw_${seq++}.$ext")
-                                val copied = copyBounded(zip, staged, MAX_SINGLE_IMAGE_BYTES)
-                                if (copied > 0L) {
-                                    extractedEntries.add(entry.name to staged)
-                                } else {
-                                    staged.delete()
+                            if (!entry.isDirectory) {
+                                val baseName = entry.name.substringAfterLast('/')
+                                if (baseName.equals("ComicInfo.xml", ignoreCase = true)) {
+                                    val xmlBytes = readBoundedBytes(zip, 256 * 1024)
+                                    parsedComicInfo = ComicInfoParser.parse(xmlBytes.toString(Charsets.UTF_8))
+                                } else if (ExternalBookmarkParser.isSupportedImageName(entry.name)) {
+                                    val ext = ExternalBookmarkParser.imageExtensionOf(entry.name)
+                                    val staged = File(stagingDir, "raw_${seq++}.$ext")
+                                    val copied = copyBounded(zip, staged, MAX_SINGLE_IMAGE_BYTES)
+                                    if (copied > 0L) {
+                                        extractedEntries.add(entry.name to staged)
+                                    } else {
+                                        staged.delete()
+                                    }
                                 }
                             }
                         } finally {
@@ -407,9 +419,13 @@ class ExternalLibraryImporter @Inject constructor(
 
             commitImportedOfflineGallery(
                 galleryId = galleryId,
-                title = cleanTitle,
+                title = parsedComicInfo?.title?.ifBlank { null } ?: cleanTitle,
                 coverPath = coverPath,
                 pages = pageEntities,
+                uploader = parsedComicInfo?.writer?.ifBlank { null } ?: "로컬 가져오기",
+                tagsJson = parsedComicInfo?.tags?.takeIf { it.isNotEmpty() }?.let { list ->
+                    Json.encodeToString(list.map { t -> GalleryTagDto(id = t.id, tag = listOf(t.namespace, t.name)) })
+                } ?: "[]",
             )
             return pageEntities.size
         } catch (e: Exception) {
@@ -468,11 +484,22 @@ class ExternalLibraryImporter @Inject constructor(
                 return 0
             }
 
+            val parsedComicInfo = candidate.comicInfoUri?.let { infoUri ->
+                runCatching {
+                    context.contentResolver.openInputStream(infoUri)?.use { stream ->
+                        ComicInfoParser.parse(readBoundedBytes(stream, 256 * 1024).toString(Charsets.UTF_8))
+                    }
+                }.getOrNull()
+            }
             commitImportedOfflineGallery(
                 galleryId = galleryId,
-                title = cleanTitle,
+                title = parsedComicInfo?.title?.ifBlank { null } ?: cleanTitle,
                 coverPath = coverPath,
                 pages = pageEntities,
+                uploader = parsedComicInfo?.writer?.ifBlank { null } ?: "로컬 가져오기",
+                tagsJson = parsedComicInfo?.tags?.takeIf { it.isNotEmpty() }?.let { list ->
+                    Json.encodeToString(list.map { t -> GalleryTagDto(id = t.id, tag = listOf(t.namespace, t.name)) })
+                } ?: "[]",
             )
             return pageEntities.size
         } catch (e: Exception) {
@@ -486,6 +513,8 @@ class ExternalLibraryImporter @Inject constructor(
         title: String,
         coverPath: String,
         pages: List<OfflinePageEntity>,
+        uploader: String = "로컬 가져오기",
+        tagsJson: String = "[]",
     ) {
         val now = System.currentTimeMillis()
         database.withTransaction {
@@ -495,11 +524,11 @@ class ExternalLibraryImporter @Inject constructor(
                     title = title.take(200),
                     titleJapanese = "",
                     categoryId = GalleryCategory.DOUJINSHI.id,
-                    uploader = "로컬 가져오기",
+                    uploader = uploader,
                     fileCount = pages.size,
                     downloadedPages = pages.size,
                     status = DownloadStatus.COMPLETED.name,
-                    tagsJson = "[]",
+                    tagsJson = tagsJson,
                     coverPath = coverPath,
                     updatedAtMillis = now,
                 ),
@@ -532,12 +561,16 @@ class ExternalLibraryImporter @Inject constructor(
         val children = listChildren(treeUri, docId)
         val images = mutableListOf<TreeImageFile>()
         val results = mutableListOf<MangaCandidate>()
+        var comicInfoUri: Uri? = null
 
         for (child in children) {
             val isDir = child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR
             when {
                 isDir -> {
                     results.addAll(discoverMangaCandidates(treeUri, child.docId, child.name, depth + 1))
+                }
+                child.name.equals("ComicInfo.xml", ignoreCase = true) -> {
+                    comicInfoUri = child.uri
                 }
                 child.name.endsWith(".cbz", ignoreCase = true) ||
                     child.name.endsWith(".zip", ignoreCase = true) -> {
@@ -550,7 +583,7 @@ class ExternalLibraryImporter @Inject constructor(
         }
 
         if (images.isNotEmpty()) {
-            results.add(0, MangaCandidate.ImageFolder(folderName, images))
+            results.add(0, MangaCandidate.ImageFolder(folderName, images, comicInfoUri))
         }
         return results
     }
@@ -685,6 +718,7 @@ class ExternalLibraryImporter @Inject constructor(
         data class ImageFolder(
             override val displayName: String,
             val images: List<TreeImageFile>,
+            val comicInfoUri: Uri? = null,
         ) : MangaCandidate
 
         data class ArchiveFile(

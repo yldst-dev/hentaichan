@@ -108,7 +108,7 @@ class CodexGatewayTranslationTest {
         val required = LocalTranslationCatalog.requiredArtifactsFor(codexSettings)
         assertEquals(listOf(LocalTranslationCatalog.DETECTOR), required)
         assertTrue(codexSettings.hasValidCodexConfig)
-        assertEquals("codex_vision:gpt-5.4-mini", codexSettings.modelSignature())
+        assertEquals("codex_vision:gpt-5.4-mini:c28:natural:0", codexSettings.modelSignature())
 
         val embeddedNotSignedIn = LocalTranslationSettings(
             backendMode = TranslationBackendMode.CODEX_GATEWAY,
@@ -128,7 +128,7 @@ class CodexGatewayTranslationTest {
         val readyOpenRouter = openRouterSettings.copy(openRouterApiKey = "sk-or-v1-abc")
         assertTrue(readyOpenRouter.hasValidCodexConfig)
         assertEquals("google/gemini-2.5-flash", readyOpenRouter.activeVisionModel)
-        assertEquals("openrouter_vision:google/gemini-2.5-flash", readyOpenRouter.modelSignature())
+        assertEquals("openrouter_vision:google/gemini-2.5-flash:c28:natural:0", readyOpenRouter.modelSignature())
 
         val openRouterCatalog = """{"data":[
             {"id":"google/gemini-2.5-flash","name":"Google: Gemini 2.5 Flash","architecture":{"input_modalities":["text","image"],"modality":"text+image->text"}},
@@ -225,6 +225,20 @@ class CodexGatewayTranslationTest {
                 assertTrue(res.body?.string().orEmpty().contains("embedded-codex"))
             }
 
+            OkHttpClient().newCall(Request.Builder().url("$localBaseUrl/models").build()).execute().use { res ->
+                assertEquals(401, res.code)
+            }
+            OkHttpClient().newCall(
+                Request.Builder()
+                    .url("$localBaseUrl/models")
+                    .header(EmbeddedCodexGatewayServer.SESSION_TOKEN_HEADER, "wrong-token")
+                    .build(),
+            ).execute().use { res ->
+                assertEquals(401, res.code)
+            }
+
+            val authHeaders = mapOf(EmbeddedCodexGatewayServer.SESSION_TOKEN_HEADER to embeddedServer.sessionToken)
+
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"expired"}}"""))
             server.enqueue(
                 MockResponse()
@@ -248,6 +262,7 @@ class CodexGatewayTranslationTest {
                 systemPrompt = MangaTranslationPromptCodec.visionBubbleSystemPrompt,
                 userPrompt = MangaTranslationPromptCodec.buildVisionBubbleUserPrompt(listOf(1)),
                 sheetJpegBytes = byteArrayOf(9, 8, 7, 6),
+                extraHeaders = authHeaders,
             )
 
             assertEquals("""{"1":"내장 게이트웨이 성공"}""", result.text)
@@ -278,7 +293,11 @@ class CodexGatewayTranslationTest {
                         ]}""",
                     ),
             )
-            val fetchedModels = translator.fetchAvailableModels(localBaseUrl, "").getOrThrow()
+            val fetchedModels = translator.fetchAvailableModels(
+                gatewayUrl = localBaseUrl,
+                apiKey = "",
+                extraHeaders = authHeaders,
+            ).getOrThrow()
             assertEquals(
                 listOf(
                     CodexModelOption("gpt-5.4", "GPT-5.4"),
@@ -393,6 +412,7 @@ class CodexGatewayTranslationTest {
             Socket("127.0.0.1", port).use { sock ->
                 val req = "POST /v1/responses HTTP/1.1\r\n" +
                     "Host: 127.0.0.1:$port\r\n" +
+                    "${EmbeddedCodexGatewayServer.SESSION_TOKEN_HEADER}: ${embeddedServer.sessionToken}\r\n" +
                     "Content-Type: application/json\r\n" +
                     "Content-Length: ${bodyJson.toByteArray().size}\r\n" +
                     "Connection: close\r\n\r\n" +

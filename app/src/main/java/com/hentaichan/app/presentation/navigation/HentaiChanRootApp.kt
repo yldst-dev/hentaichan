@@ -104,6 +104,8 @@ fun HentaiChanRootApp(
     onTriggerPrivacyShield: () -> Unit = {},
     loadInitialTabName: suspend () -> String? = { null },
     onPersistTabName: suspend (String) -> Unit = {},
+    deepLinkGalleryId: Long? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -116,6 +118,15 @@ fun HentaiChanRootApp(
             selectedTab = savedName?.let { name ->
                 TopDestination.entries.firstOrNull { it.name == name }
             } ?: TopDestination.EXPLORE
+        }
+    }
+
+    LaunchedEffect(deepLinkGalleryId, selectedTab) {
+        if (deepLinkGalleryId != null && selectedTab != null) {
+            navController.navigate("detail/$deepLinkGalleryId") {
+                launchSingleTop = true
+            }
+            onDeepLinkConsumed()
         }
     }
 

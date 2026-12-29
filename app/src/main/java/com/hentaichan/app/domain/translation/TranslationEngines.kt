@@ -55,6 +55,7 @@ interface VisionBubbleTranslator {
         systemPrompt: String,
         userPrompt: String,
         sheetJpegBytes: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
         onPartialText: (String) -> Unit = {},
     ): LlmTranslationOutput
 
@@ -63,11 +64,13 @@ interface VisionBubbleTranslator {
         apiKey: String,
         model: String,
         wireApi: CodexWireApi,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Result<String>
 
     suspend fun fetchAvailableModels(
         gatewayUrl: String,
         apiKey: String,
         requireVision: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Result<List<CodexModelOption>>
 }

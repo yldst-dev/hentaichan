@@ -3,6 +3,8 @@ package com.hentaichan.app.domain.translation
 import androidx.compose.ui.layout.ContentScale
 import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
+import com.hentaichan.app.domain.importer.ComicInfoParser
+import com.hentaichan.app.presentation.viewer.AutoCropTransformation
 import com.hentaichan.app.presentation.viewer.DisplayRect
 import com.hentaichan.app.presentation.viewer.computeDisplayedImageRect
 import com.hentaichan.app.presentation.viewer.rectsIntersect
@@ -301,5 +303,52 @@ class LocalTranslationPipelineTest {
         assertFalse(rectsIntersect(twinLayouts[0].textRect, twinLayouts[1].fillRect))
         assertFalse(rectsIntersect(twinLayouts[0].textRect, twinLayouts[1].textRect))
         assertTrue(twinLayouts[0].drawBorder && twinLayouts[1].drawBorder)
+    }
+
+    @Test
+    fun richVisionPromptCodecHandlesGlossaryToneOriginalTextAndAutoCropNoise() {
+        val sys = MangaTranslationPromptCodec.buildVisionSystemPrompt(
+            tone = TranslationTone.FAITHFUL,
+            customPromptSuffix = "효과음도 의역",
+            glossary = mapOf("アリス" to "앨리스"),
+        )
+        assertTrue(sys.contains("literal-faithful"))
+        assertTrue(sys.contains("アリス -> 앨리스"))
+        assertTrue(sys.contains("효과음도 의역"))
+
+        val richJson = """{"1":{"o":"おはよう","t":"안녕하세요"},"2":"잘 지냈어?"}"""
+        val rich = MangaTranslationPromptCodec.parseBatchRichResponse(richJson, listOf(1, 2))
+        assertEquals("안녕하세요", rich[1]?.translated)
+        assertEquals("おはよう", rich[1]?.original)
+        assertEquals("잘 지냈어?", rich[2]?.translated)
+
+        val partialRich = """{"1":{"o":"待って","t":"잠깐만"},"2":{"o":"な"""
+        val partialParsed = MangaTranslationPromptCodec.parsePartialRichResponse(partialRich, listOf(1, 2))
+        assertEquals("잠깐만", partialParsed[1]?.translated)
+        assertEquals("待って", partialParsed[1]?.original)
+
+        val white = 0xFFFAFAFA.toInt()
+        val noise = 0xFF884422.toInt()
+        val noisyWhiteBorder = intArrayOf(noise, white, white, white, white, white, noise, white)
+        assertEquals(white, AutoCropTransformation.detectDominantMarginColor(noisyWhiteBorder))
+
+        val colorfulBorder = intArrayOf(noise, 0xFF228844.toInt(), 0xFF224488.toInt(), noise)
+        assertNull(AutoCropTransformation.detectDominantMarginColor(colorfulBorder))
+
+        val comicInfo = ComicInfoParser.parse(
+            """
+            <ComicInfo>
+              <Title>Test &amp; Manga</Title>
+              <Writer>AuthorA</Writer>
+              <Tags>female:glasses, pure love</Tags>
+              <LanguageISO>ko</LanguageISO>
+            </ComicInfo>
+            """.trimIndent(),
+        )
+        assertEquals("Test & Manga", comicInfo.title)
+        assertEquals("AuthorA", comicInfo.writer)
+        assertTrue(comicInfo.tags.any { it.canonical == "artist:authora" })
+        assertTrue(comicInfo.tags.any { it.canonical == "female:glasses" })
+        assertTrue(comicInfo.tags.any { it.canonical == "language:korean" })
     }
 }

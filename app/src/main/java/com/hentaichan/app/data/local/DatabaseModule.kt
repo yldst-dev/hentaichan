@@ -6,8 +6,10 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.hentaichan.app.data.local.dao.BlacklistDao
 import com.hentaichan.app.data.local.dao.BookmarkDao
+import com.hentaichan.app.data.local.dao.GalleryGlossaryDao
 import com.hentaichan.app.data.local.dao.HistoryDao
 import com.hentaichan.app.data.local.dao.OfflineGalleryDao
+import com.hentaichan.app.data.local.dao.PageBookmarkDao
 import com.hentaichan.app.data.local.dao.PageTranslationDao
 import com.hentaichan.app.data.local.dao.TagDictionaryDao
 import dagger.Module
@@ -41,6 +43,36 @@ object DatabaseModule {
         }
     }
 
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `gallery_glossaries` (
+                    `gallery_id` INTEGER NOT NULL,
+                    `entries_json` TEXT NOT NULL,
+                    `tone_override` TEXT,
+                    `updated_at_millis` INTEGER NOT NULL,
+                    PRIMARY KEY(`gallery_id`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `page_bookmarks` (
+                    `gallery_id` INTEGER NOT NULL,
+                    `page_index` INTEGER NOT NULL,
+                    `note` TEXT NOT NULL,
+                    `created_at_millis` INTEGER NOT NULL,
+                    PRIMARY KEY(`gallery_id`, `page_index`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_page_bookmarks_gallery_id` ON `page_bookmarks` (`gallery_id`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase {
@@ -49,7 +81,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "hentaichan.db",
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
     }
 
@@ -70,4 +102,10 @@ object DatabaseModule {
 
     @Provides
     fun providePageTranslationDao(db: AppDatabase): PageTranslationDao = db.pageTranslationDao()
+
+    @Provides
+    fun provideGalleryGlossaryDao(db: AppDatabase): GalleryGlossaryDao = db.galleryGlossaryDao()
+
+    @Provides
+    fun providePageBookmarkDao(db: AppDatabase): PageBookmarkDao = db.pageBookmarkDao()
 }

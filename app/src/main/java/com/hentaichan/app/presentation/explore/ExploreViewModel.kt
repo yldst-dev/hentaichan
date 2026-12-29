@@ -8,10 +8,13 @@ import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.domain.model.BlacklistType
+import com.hentaichan.app.domain.model.BookmarkType
+import com.hentaichan.app.domain.model.DownloadStatus
 import com.hentaichan.app.domain.model.Gallery
 import com.hentaichan.app.domain.model.GalleryCategory
 import com.hentaichan.app.domain.model.LanguageTagPreset
 import com.hentaichan.app.domain.model.MasterFilterPreset
+import com.hentaichan.app.domain.model.SavedSearchPreset
 import com.hentaichan.app.domain.model.SearchSort
 import com.hentaichan.app.domain.model.ServerConfig
 import com.hentaichan.app.domain.model.TagSuggestion
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,7 +56,12 @@ data class ExploreUiState(
     val thumbServerUrl: String = ServerConfig.DEFAULT_THUMB_SERVER_URL,
     val overflowExcludeCount: Int = 0,
     val recentSearches: List<String> = emptyList(),
+    val savedPresets: List<SavedSearchPreset> = emptyList(),
     val localizedTagLabels: Map<String, String> = emptyMap(),
+    val bookmarkedGalleryIds: Set<Long> = emptySet(),
+    val offlineGalleryIds: Set<Long> = emptySet(),
+    val readGalleryIds: Set<Long> = emptySet(),
+    val isIncognitoMode: Boolean = false,
 )
 
 sealed interface ExploreIntent {
@@ -78,15 +87,23 @@ sealed interface ExploreIntent {
         val maxRating: Int?,
         val minPages: Int?,
         val maxPages: Int?,
+        val startDateEpochSeconds: Long? = null,
+        val endDateEpochSeconds: Long? = null,
     ) : ExploreIntent
     data object ResetFilters : ExploreIntent
     data class ApplyRecentSearch(val query: String) : ExploreIntent
+    data class RemoveRecentSearch(val query: String) : ExploreIntent
+    data object ClearRecentSearches : ExploreIntent
+    data class SaveSearchPreset(val name: String) : ExploreIntent
+    data class ApplySearchPreset(val preset: SavedSearchPreset) : ExploreIntent
+    data class DeleteSearchPreset(val id: String) : ExploreIntent
     data object Refresh : ExploreIntent
 }
 
 sealed interface ExploreEffect {
     data class ShowMessage(val message: String) : ExploreEffect
     data class NavigateBackToGallery(val galleryId: Long) : ExploreEffect
+    data class OpenGalleryById(val galleryId: Long) : ExploreEffect
 }
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -168,6 +185,37 @@ class ExploreViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.enabledMasterFilters.collect { presets ->
                 _uiState.update { it.copy(enabledMasterFilters = presets) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.savedSearchPresets.collect { presets ->
+                _uiState.update { it.copy(savedPresets = presets) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.privacySettings.collect { privacy ->
+                _uiState.update { it.copy(isIncognitoMode = privacy.incognitoMode) }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                libraryRepository.observeAllBookmarks(),
+                libraryRepository.observeOfflineGalleries(),
+                libraryRepository.observeReadingHistory(),
+            ) { bookmarks, offline, history ->
+                Triple(
+                    bookmarks.filter { it.type == BookmarkType.GALLERY }.mapNotNull { it.galleryId }.toSet(),
+                    offline.filter { it.status == DownloadStatus.COMPLETED }.map { it.galleryId }.toSet(),
+                    history.map { it.galleryId }.toSet(),
+                )
+            }.collect { (bookmarkedIds, offlineIds, readIds) ->
+                _uiState.update {
+                    it.copy(
+                        bookmarkedGalleryIds = bookmarkedIds,
+                        offlineGalleryIds = offlineIds,
+                        readGalleryIds = readIds,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -253,6 +301,8 @@ class ExploreViewModel @Inject constructor(
                         maxRating = intent.maxRating,
                         minPages = intent.minPages,
                         maxPages = intent.maxPages,
+                        startDateEpochSeconds = intent.startDateEpochSeconds,
+                        endDateEpochSeconds = intent.endDateEpochSeconds,
                     )
                 }
                 _uiState.update { it.copy(isFilterSheetVisible = false) }
@@ -265,6 +315,24 @@ class ExploreViewModel @Inject constructor(
                 _uiState.update { it.copy(searchInput = intent.query, isSuggestionsVisible = false) }
                 submitRawInput()
             }
+            is ExploreIntent.RemoveRecentSearch -> viewModelScope.launch {
+                libraryRepository.deleteSearchHistoryQuery(intent.query)
+            }
+            ExploreIntent.ClearRecentSearches -> viewModelScope.launch {
+                libraryRepository.clearSearchHistory()
+            }
+            is ExploreIntent.SaveSearchPreset -> viewModelScope.launch {
+                val saved = searchSessionStore.queryState.value.toSavedExploreQuery()
+                val preset = settingsRepository.saveSearchPreset(intent.name, saved)
+                _effects.emit(ExploreEffect.ShowMessage("검색 프리셋 '${preset.name}'을 저장했습니다."))
+            }
+            is ExploreIntent.ApplySearchPreset -> {
+                searchSessionStore.applySavedQuery(intent.preset.query)
+                _uiState.update { it.copy(isSuggestionsVisible = false) }
+            }
+            is ExploreIntent.DeleteSearchPreset -> viewModelScope.launch {
+                settingsRepository.deleteSearchPreset(intent.id)
+            }
             ExploreIntent.Refresh -> searchSessionStore.forceRefresh()
         }
     }
@@ -274,6 +342,17 @@ class ExploreViewModel @Inject constructor(
         if (raw.isEmpty()) {
             searchSessionStore.setFreeText("")
             _uiState.update { it.copy(isSuggestionsVisible = false) }
+            return
+        }
+        val directId = parseDirectGalleryId(raw)
+        if (directId != null) {
+            _uiState.update {
+                it.copy(searchInput = "", suggestions = emptyList(), isSuggestionsVisible = false)
+            }
+            autocompleteQuery.value = ""
+            viewModelScope.launch {
+                _effects.emit(ExploreEffect.OpenGalleryById(directId))
+            }
             return
         }
         val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -307,14 +386,42 @@ class ExploreViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isCountLoading = true) }
             val queryState = searchSessionStore.queryState.value
+            val blacklist = libraryRepository.observeBlacklist().first()
+            val masterFilters = settingsRepository.enabledMasterFilters.first()
+            val blockedTags = blacklist
+                .filter { it.type == BlacklistType.TAG }
+                .map { it.value }
+                .toSet() + MasterFilterPreset.collectBlockedTags(masterFilters)
+            val blockedUploaders = blacklist
+                .filter { it.type == BlacklistType.UPLOADER }
+                .map { it.value }
+                .toSet()
             val plan = SearchQueryBuilder.build(
                 tagChips = queryState.tagChips,
                 freeText = queryState.freeText,
+                globalBlockedTags = blockedTags,
+                globalBlockedUploaders = blockedUploaders,
             )
             val count = runCatching {
                 galleryRepository.searchCount(queryState.toBaseSearchParams(), plan)
             }.getOrNull()
             _uiState.update { it.copy(totalSearchCount = count, isCountLoading = false) }
+        }
+    }
+
+    companion object {
+        private val DIRECT_HASH_ID_REGEX = Regex("""^#(\d{4,10})$""")
+        private val DIRECT_NUMERIC_REGEX = Regex("""^(\d{5,10})$""")
+        private val DIRECT_URL_ID_REGEX = Regex("""/(?:articles|reader|galleries|g|r)/(\d{4,10})""")
+
+        internal fun parseDirectGalleryId(input: String): Long? {
+            val trimmed = input.trim()
+            DIRECT_HASH_ID_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { return it }
+            DIRECT_NUMERIC_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { return it }
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                return DIRECT_URL_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            }
+            return null
         }
     }
 }

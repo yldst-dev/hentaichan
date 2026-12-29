@@ -13,9 +13,11 @@ import androidx.work.WorkerParameters
 import com.hentaichan.app.data.local.dao.OfflineGalleryDao
 import com.hentaichan.app.data.local.entity.OfflineGalleryEntity
 import com.hentaichan.app.data.local.entity.OfflinePageEntity
+import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.remote.adapter.CatalogClient
 import com.hentaichan.app.data.remote.adapter.SignedUrlCache
 import com.hentaichan.app.data.remote.dto.GalleryTagDto
+import com.hentaichan.app.data.remote.network.BypassConfigProvider
 import com.hentaichan.app.data.remote.network.ImageOkHttpClient
 import com.hentaichan.app.domain.model.DownloadStatus
 import dagger.assisted.Assisted
@@ -46,6 +48,8 @@ class GalleryDownloadWorker @AssistedInject constructor(
     private val signedUrlCache: SignedUrlCache,
     private val offlineGalleryDao: OfflineGalleryDao,
     private val storageManager: OfflineStorageManager,
+    private val settingsRepository: SettingsRepository,
+    private val bypassConfigProvider: BypassConfigProvider,
     @ImageOkHttpClient private val imageOkHttpClient: OkHttpClient,
     private val json: Json,
 ) : CoroutineWorker(appContext, workerParams) {
@@ -73,6 +77,12 @@ class GalleryDownloadWorker @AssistedInject constructor(
             val serializedTags = json.encodeToString(
                 gallery.tags.map { GalleryTagDto(it.id, listOf(it.namespace, it.name)) },
             )
+            val hideTitle = settingsRepository.privacySettings.value.hideNotificationTitles
+            val preExistingDone = detail.pages.count { page ->
+                val ext = page.image.extension.ifBlank { "webp" }
+                val f = File(targetDir, String.format(Locale.ROOT, "%04d.%s", page.index + 1, ext))
+                f.exists() && f.length() > 0L
+            }
             offlineGalleryDao.upsertGallery(
                 OfflineGalleryEntity(
                     galleryId = galleryId,
@@ -81,7 +91,7 @@ class GalleryDownloadWorker @AssistedInject constructor(
                     categoryId = gallery.category.id,
                     uploader = gallery.uploader,
                     fileCount = totalPages,
-                    downloadedPages = 0,
+                    downloadedPages = preExistingDone,
                     status = DownloadStatus.DOWNLOADING.name,
                     tagsJson = serializedTags,
                     coverPath = if (coverFile.exists()) coverFile.absolutePath else "",
@@ -89,10 +99,11 @@ class GalleryDownloadWorker @AssistedInject constructor(
                 ),
             )
 
-            setForeground(buildForegroundInfo(notificationId, gallery.title, 0, totalPages))
+            setForeground(buildForegroundInfo(notificationId, gallery.title, preExistingDone, totalPages, hideTitle))
 
             val completedCount = AtomicInteger(0)
-            val semaphore = Semaphore(CONCURRENT_PAGE_DOWNLOADS)
+            val concurrency = bypassConfigProvider.config.value.maxConcurrentImageDownloads.coerceIn(2, 8)
+            val semaphore = Semaphore(concurrency)
             val pausedByStop = AtomicBoolean(false)
 
             coroutineScope {
@@ -126,7 +137,7 @@ class GalleryDownloadWorker @AssistedInject constructor(
                                 downloadedPages = done,
                                 updatedAt = System.currentTimeMillis(),
                             )
-                            setForeground(buildForegroundInfo(notificationId, gallery.title, done, totalPages))
+                            setForeground(buildForegroundInfo(notificationId, gallery.title, done, totalPages, hideTitle))
                         }
                     }
                 }.awaitAll()
@@ -216,15 +227,20 @@ class GalleryDownloadWorker @AssistedInject constructor(
         title: String,
         current: Int,
         total: Int,
+        hideTitle: Boolean,
     ): ForegroundInfo {
-        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val displayTitle = if (hideTitle) "오프라인 다운로드" else title.take(40)
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title.take(40))
+            .setContentTitle(displayTitle)
             .setContentText("$current / $total 페이지 저장 중")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(total.coerceAtLeast(1), current, total == 0)
-            .build()
+        if (hideTitle) {
+            builder.setVisibility(NotificationCompat.VISIBILITY_SECRET)
+        }
+        val notification = builder.build()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(

@@ -1,7 +1,9 @@
 package com.hentaichan.app
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Bundle
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil3.ImageLoader
@@ -16,18 +18,24 @@ import com.hentaichan.app.data.remote.network.BypassConfigProvider
 import com.hentaichan.app.data.remote.network.ImageOkHttpClient
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.sync.WebDavSyncManager
+import com.hentaichan.app.data.translation.CodexOAuthManager
+import com.hentaichan.app.data.translation.EmbeddedCodexGatewayServer
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.data.worker.OfflineStorageManager
+import com.hentaichan.app.domain.translation.CodexLoginState
 import com.hentaichan.app.presentation.common.SearchSessionStore
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -64,7 +72,17 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
     @Inject
     lateinit var translationOrchestrator: MangaTranslationOrchestrator
 
+    @Inject
+    lateinit var embeddedCodexGatewayServer: EmbeddedCodexGatewayServer
+
+    @Inject
+    lateinit var codexOAuthManager: CodexOAuthManager
+
+    @Inject
+    lateinit var webDavSyncManager: WebDavSyncManager
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val startedActivities = AtomicInteger(0)
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -73,6 +91,35 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    startedActivities.incrementAndGet()
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    val remaining = startedActivities.decrementAndGet().coerceAtLeast(0)
+                    if (remaining == 0 && !activity.isChangingConfigurations) {
+                        val loginState = if (::codexOAuthManager.isInitialized) {
+                            codexOAuthManager.loginState.value
+                        } else {
+                            CodexLoginState.Idle
+                        }
+                        val oauthInProgress = loginState is CodexLoginState.WaitingForBrowser ||
+                            loginState is CodexLoginState.ExchangingToken
+                        if (!oauthInProgress && ::embeddedCodexGatewayServer.isInitialized) {
+                            embeddedCodexGatewayServer.stop()
+                        }
+                    }
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
         appScope.launch {
             settingsRepository.syncBypassConfigOnStartup()
             searchSessionStore.restoreFromPersistence()
@@ -83,6 +130,12 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
                 val config = galleryRepository.getServerConfig()
                 config.thumbServerUrl.toHttpUrlOrNull()?.host?.let { host ->
                     dns.lookup(host)
+                }
+            }
+            runCatching {
+                val dav = settingsRepository.webDavConfig.first()
+                if (dav.autoSyncOnStart && dav.isConfigured) {
+                    webDavSyncManager.syncNow(dav)
                 }
             }
         }
@@ -97,7 +150,7 @@ class HentaiChanApplication : Application(), SingletonImageLoader.Factory, Confi
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             if (::translationOrchestrator.isInitialized) {
                 translationOrchestrator.releaseMemory()
             }

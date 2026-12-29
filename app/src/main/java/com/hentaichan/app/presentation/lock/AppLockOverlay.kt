@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.hentaichan.app.domain.model.PinLockoutState
 import com.hentaichan.app.domain.model.PrivacySettings
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.ShadowlessDefaults
@@ -56,6 +57,8 @@ import kotlinx.coroutines.launch
 fun AppLockOverlay(
     activity: FragmentActivity,
     privacySettings: PrivacySettings,
+    onLoadLockoutState: suspend () -> PinLockoutState,
+    onSaveLockoutState: suspend (PinLockoutState) -> Unit,
     onVerifyPin: suspend (String) -> Boolean,
     onUnlocked: () -> Unit,
 ) {
@@ -66,6 +69,12 @@ fun AppLockOverlay(
     var remainingCooldownSec by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val haptics = LocalAppHaptics.current
+
+    LaunchedEffect(Unit) {
+        val persisted = onLoadLockoutState()
+        failedAttempts = persisted.failedAttempts
+        lockedUntilMillis = persisted.lockedUntilMillis
+    }
 
     val canUseBiometric = remember(activity, privacySettings.biometricLockEnabled) {
         if (!privacySettings.biometricLockEnabled) {
@@ -182,6 +191,8 @@ fun AppLockOverlay(
                                     haptics.confirm()
                                     pinInput = ""
                                     failedAttempts = 0
+                                    lockedUntilMillis = 0L
+                                    onSaveLockoutState(PinLockoutState(0, 0L))
                                     onUnlocked()
                                 } else {
                                     haptics.reject()
@@ -190,8 +201,10 @@ fun AppLockOverlay(
                                     if (failedAttempts >= 5) {
                                         lockedUntilMillis = System.currentTimeMillis() + 30_000L
                                         failedAttempts = 0
+                                        onSaveLockoutState(PinLockoutState(0, lockedUntilMillis))
                                         errorMessage = "5회 연속 실패하여 30초간 입력이 제한됩니다."
                                     } else {
+                                        onSaveLockoutState(PinLockoutState(failedAttempts, lockedUntilMillis))
                                         errorMessage = "PIN이 일치하지 않습니다. ($failedAttempts/5)"
                                     }
                                 }

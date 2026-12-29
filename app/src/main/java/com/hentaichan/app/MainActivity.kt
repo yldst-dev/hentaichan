@@ -61,6 +61,7 @@ import com.hentaichan.app.data.update.AppUpdateChecker
 import com.hentaichan.app.data.update.AppUpdateInstaller
 import com.hentaichan.app.data.update.UpdateInstallState
 import com.hentaichan.app.domain.model.PrivacySettings
+import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.UpdateFeedParser
 import com.hentaichan.app.presentation.common.AppHaptics
@@ -94,15 +95,20 @@ class MainActivity : FragmentActivity() {
 
     private val isUnlockedState = MutableStateFlow(false)
     private val isPrivacyCurtainState = MutableStateFlow(false)
+    private val pendingDeepLinkGalleryId = MutableStateFlow<Long?>(null)
+    private var backgroundedAtMillis: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         applyFlagSecure(true)
+        extractDeepLinkGalleryId(intent)?.let { pendingDeepLinkGalleryId.value = it }
 
         setContent {
             val privacySettings by settingsRepository.privacySettings
                 .collectAsStateWithLifecycle()
+            val readerSettings by settingsRepository.readerSettings
+                .collectAsStateWithLifecycle(initialValue = ReaderSettings())
             val isPrivacyHydrated by settingsRepository.isPrivacyHydrated
                 .collectAsStateWithLifecycle()
             val hapticsEnabled by settingsRepository.hapticsEnabled
@@ -111,6 +117,7 @@ class MainActivity : FragmentActivity() {
             val updateInstallState by appUpdateChecker.installState.collectAsStateWithLifecycle()
             val isUnlocked by isUnlockedState.collectAsStateWithLifecycle()
             val isPrivacyCurtainActive by isPrivacyCurtainState.collectAsStateWithLifecycle()
+            val deepLinkGalleryId by pendingDeepLinkGalleryId.collectAsStateWithLifecycle()
             val appScope = rememberCoroutineScope()
             val rootView = LocalView.current
             val appHaptics = remember(rootView, hapticsEnabled) {
@@ -162,7 +169,10 @@ class MainActivity : FragmentActivity() {
                 LocalFoldPosture provides foldPosture,
                 LocalAppHaptics provides appHaptics,
             ) {
-                HentaiChanTheme {
+                HentaiChanTheme(
+                    themeMode = readerSettings.appThemeMode,
+                    dynamicColor = readerSettings.dynamicColorEnabled,
+                ) {
                     if (!isPrivacyHydrated) {
                         Box(
                             modifier = Modifier
@@ -175,6 +185,8 @@ class MainActivity : FragmentActivity() {
                         HentaiChanRootApp(
                             windowWidthSizeClass = windowWidthSizeClass,
                             isPrivacyModeActive = privacySettings.incognitoMode,
+                            deepLinkGalleryId = deepLinkGalleryId,
+                            onDeepLinkConsumed = { pendingDeepLinkGalleryId.value = null },
                             onTogglePrivacyMode = {
                                 val next = settingsRepository.toggleQuickPrivacyMode()
                                 applyFlagSecure(next || settingsRepository.privacySettings.value.flagSecureEnabled)
@@ -201,6 +213,8 @@ class MainActivity : FragmentActivity() {
                             AppLockOverlay(
                                 activity = this@MainActivity,
                                 privacySettings = privacySettings,
+                                onLoadLockoutState = { settingsRepository.loadPinLockoutState() },
+                                onSaveLockoutState = { state -> settingsRepository.savePinLockoutState(state) },
                                 onVerifyPin = { pin -> settingsRepository.verifyPin(pin) },
                                 onUnlocked = {
                                     isUnlockedState.value = true
@@ -261,10 +275,33 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLinkGalleryId(intent)?.let { pendingDeepLinkGalleryId.value = it }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val timeoutSec = settingsRepository.privacySettings.value.lockTimeoutSeconds
+        if (backgroundedAtMillis > 0L && timeoutSec > 0) {
+            val elapsedMs = System.currentTimeMillis() - backgroundedAtMillis
+            if (elapsedMs >= timeoutSec * 1000L) {
+                isUnlockedState.value = false
+            }
+        }
+        backgroundedAtMillis = 0L
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            isUnlockedState.value = false
+            val timeoutSec = settingsRepository.privacySettings.value.lockTimeoutSeconds
+            if (timeoutSec <= 0) {
+                isUnlockedState.value = false
+            } else {
+                backgroundedAtMillis = System.currentTimeMillis()
+            }
         }
     }
 
@@ -279,7 +316,27 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        if (volumeKeyDispatcher.isViewerActive) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_SPACE -> {
+                    if (volumeKeyDispatcher.dispatchHardwareStep(isNext = true)) return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP -> {
+                    if (volumeKeyDispatcher.dispatchHardwareStep(isNext = false)) return true
+                }
+            }
+        }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun extractDeepLinkGalleryId(intent: Intent?): Long? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val raw = intent.dataString ?: return null
+        return DEEP_LINK_ID_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    }
+
+    companion object {
+        private val DEEP_LINK_ID_REGEX = Regex("""/(?:articles|reader|galleries|g|r)/(\d+)""")
     }
 
     private fun applyFlagSecure(enabled: Boolean) {

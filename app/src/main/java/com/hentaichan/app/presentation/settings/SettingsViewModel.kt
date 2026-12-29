@@ -9,6 +9,7 @@ import com.hentaichan.app.data.importer.ExternalLibraryImporter
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
+import com.hentaichan.app.data.sync.WebDavSyncManager
 import com.hentaichan.app.data.translation.CodexOAuthManager
 import com.hentaichan.app.data.translation.CodexVersionManager
 import com.hentaichan.app.data.translation.EmbeddedCodexGatewayServer
@@ -16,13 +17,21 @@ import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.data.update.AppUpdateChecker
 import com.hentaichan.app.data.worker.OfflineStorageManager
+import com.hentaichan.app.domain.model.AppThemeMode
 import com.hentaichan.app.domain.model.DohProvider
+import com.hentaichan.app.domain.model.ImageScaleMode
 import com.hentaichan.app.domain.model.MasterFilterPreset
 import com.hentaichan.app.domain.model.NetworkBypassConfig
 import com.hentaichan.app.domain.model.PrivacySettings
 import com.hentaichan.app.domain.model.ProxyMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.model.ReaderColorFilter
+import com.hentaichan.app.domain.model.ReaderOrientationLock
 import com.hentaichan.app.domain.model.ReaderSettings
+import com.hentaichan.app.domain.model.StorageUsageSummary
+import com.hentaichan.app.domain.model.ViewerBackground
+import com.hentaichan.app.domain.model.WebDavConfig
+import com.hentaichan.app.domain.security.AppDisguiseManager
 import com.hentaichan.app.domain.translation.CodexAuthCodec
 import com.hentaichan.app.domain.translation.CodexGatewaySource
 import com.hentaichan.app.domain.translation.CodexLoginState
@@ -35,9 +44,12 @@ import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
 import com.hentaichan.app.domain.translation.ModelInstallStatus
+import com.hentaichan.app.domain.translation.OverlayFontStyle
 import com.hentaichan.app.domain.translation.TranslationBackendMode
+import com.hentaichan.app.domain.translation.TranslationTone
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.AppUpdateSettings
+import com.hentaichan.app.presentation.common.formatByteSize
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +94,12 @@ data class SettingsUiState(
     val isLoadingCodexModels: Boolean = false,
     val codexModelsError: String? = null,
     val codexClientVersion: String = CodexAuthCodec.DEFAULT_CLIENT_VERSION,
+    val webDavConfig: WebDavConfig = WebDavConfig(),
+    val isTestingWebDav: Boolean = false,
+    val isSyncingWebDav: Boolean = false,
+    val webDavStatusMessage: String? = null,
+    val storageUsage: StorageUsageSummary = StorageUsageSummary(),
+    val isLoadingStorage: Boolean = false,
 )
 
 sealed interface SettingsIntent {
@@ -91,26 +109,56 @@ sealed interface SettingsIntent {
     data class SelectProxyMode(val mode: ProxyMode) : SettingsIntent
     data class UpdateProxyEndpoint(val host: String, val port: Int) : SettingsIntent
     data class SetMaxConcurrentImages(val count: Int) : SettingsIntent
+    data class ToggleDownloadWifiOnly(val enabled: Boolean) : SettingsIntent
 
+    data class SelectAppThemeMode(val mode: AppThemeMode) : SettingsIntent
+    data class ToggleDynamicColor(val enabled: Boolean) : SettingsIntent
     data class SelectDefaultReadMode(val mode: ReadMode) : SettingsIntent
+    data class SelectViewerBackground(val background: ViewerBackground) : SettingsIntent
+    data class SelectColorFilter(val filter: ReaderColorFilter) : SettingsIntent
+    data class SelectImageScaleMode(val mode: ImageScaleMode) : SettingsIntent
+    data class SelectOrientationLock(val lock: ReaderOrientationLock) : SettingsIntent
     data class ToggleVolumeKeyNav(val enabled: Boolean) : SettingsIntent
+    data class ToggleInvertVolumeKeys(val enabled: Boolean) : SettingsIntent
     data class ToggleInvertTapZones(val enabled: Boolean) : SettingsIntent
     data class ToggleAutoCrop(val enabled: Boolean) : SettingsIntent
     data class ToggleKeepScreenOn(val enabled: Boolean) : SettingsIntent
     data class ToggleAutoDoublePageOnUnfold(val enabled: Boolean) : SettingsIntent
+    data class ToggleDoublePageLtr(val enabled: Boolean) : SettingsIntent
+    data class ToggleDoublePageShiftOffset(val enabled: Boolean) : SettingsIntent
 
     data class ToggleFlagSecure(val enabled: Boolean) : SettingsIntent
     data class ToggleIncognito(val enabled: Boolean) : SettingsIntent
     data class ToggleBiometricLock(val enabled: Boolean) : SettingsIntent
+    data class SetLockTimeoutSeconds(val seconds: Int) : SettingsIntent
+    data class ToggleHideNotificationTitles(val hidden: Boolean) : SettingsIntent
+    data class ToggleDisguiseAppIcon(val disguised: Boolean) : SettingsIntent
     data class SavePin(val pin: String) : SettingsIntent
     data object ClearPin : SettingsIntent
 
     data object SyncTagDictionary : SettingsIntent
-    data class ExportBackupToUri(val uri: Uri) : SettingsIntent
-    data class ImportBackupFromUri(val uri: Uri) : SettingsIntent
+    data class ExportBackupToUri(val uri: Uri, val password: String? = null) : SettingsIntent
+    data class ImportBackupFromUri(val uri: Uri, val password: String? = null) : SettingsIntent
     data class ImportExternalBookmarksUri(val uri: Uri) : SettingsIntent
     data class ImportExternalFolderUri(val treeUri: Uri) : SettingsIntent
     data class ImportExternalArchivesUris(val uris: List<Uri>) : SettingsIntent
+
+    data class SaveWebDavConfig(
+        val serverUrl: String,
+        val username: String,
+        val password: String,
+        val remoteFileName: String,
+        val autoSyncOnStart: Boolean,
+    ) : SettingsIntent
+    data class TestWebDavConnection(
+        val serverUrl: String,
+        val username: String,
+        val password: String,
+        val remoteFileName: String,
+    ) : SettingsIntent
+    data object SyncWebDavNow : SettingsIntent
+    data object RefreshStorageUsage : SettingsIntent
+    data object ClearImageCache : SettingsIntent
 
     data class ToggleAutoUpdateCheck(val enabled: Boolean) : SettingsIntent
     data object CheckForUpdateNow : SettingsIntent
@@ -154,6 +202,14 @@ sealed interface SettingsIntent {
     data class ToggleTranslationPrefetch(val enabled: Boolean) : SettingsIntent
     data class SetTranslationThreads(val threads: Int) : SettingsIntent
     data class SetTranslationConfidence(val confidence: Float) : SettingsIntent
+    data class SelectTranslationTone(val tone: TranslationTone) : SettingsIntent
+    data class SaveCustomPromptSuffix(val suffix: String) : SettingsIntent
+    data class ToggleAutoTranslateNonKorean(val enabled: Boolean) : SettingsIntent
+    data class SelectOverlayFontStyle(val style: OverlayFontStyle) : SettingsIntent
+    data class SetOverlayFontScale(val scale: Float) : SettingsIntent
+    data class SetOverlayStrokeWidth(val width: Float) : SettingsIntent
+    data class SetOverlayOpacity(val opacity: Float) : SettingsIntent
+    data class ToggleOverlayEllipticalMask(val enabled: Boolean) : SettingsIntent
     data object ClearTranslationCache : SettingsIntent
 }
 
@@ -168,6 +224,7 @@ class SettingsViewModel @Inject constructor(
     private val galleryRepository: GalleryRepository,
     private val libraryRepository: LibraryRepository,
     private val offlineStorageManager: OfflineStorageManager,
+    private val webDavSyncManager: WebDavSyncManager,
     private val appUpdateChecker: AppUpdateChecker,
     private val localModelManager: LocalModelManager,
     private val translationOrchestrator: MangaTranslationOrchestrator,
@@ -200,10 +257,11 @@ class SettingsViewModel @Inject constructor(
                 combine(
                     galleryRepository.observeTagDictionaryCount(),
                     settingsRepository.enabledMasterFilters,
-                ) { tagCount, masterFilters -> tagCount to masterFilters },
-            ) { bundle, (tagCount, masterFilters) ->
-                Triple(bundle, tagCount, masterFilters)
-            }.collect { (bundle, tagCount, masterFilters) ->
+                    settingsRepository.webDavConfig,
+                ) { tagCount, masterFilters, webDav -> Triple(tagCount, masterFilters, webDav) },
+            ) { bundle, (tagCount, masterFilters, webDav) ->
+                QuadBundle(bundle, tagCount, masterFilters, webDav)
+            }.collect { (bundle, tagCount, masterFilters, webDav) ->
                 _uiState.update { current ->
                     current.copy(
                         bypassConfig = bundle.bypass,
@@ -213,6 +271,7 @@ class SettingsViewModel @Inject constructor(
                         hapticsEnabled = bundle.hapticsEnabled,
                         enabledMasterFilters = masterFilters,
                         tagDictionaryCount = tagCount,
+                        webDavConfig = webDav,
                     )
                 }
             }
@@ -251,6 +310,15 @@ class SettingsViewModel @Inject constructor(
             codexVersionManager.currentVersion.collect { version ->
                 _uiState.update { it.copy(codexClientVersion = version) }
             }
+        }
+        refreshStorageUsage()
+    }
+
+    private fun refreshStorageUsage() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStorage = true) }
+            val usage = offlineStorageManager.computeStorageUsage()
+            _uiState.update { it.copy(storageUsage = usage, isLoadingStorage = false) }
         }
     }
 
@@ -377,11 +445,35 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.SetMaxConcurrentImages -> viewModelScope.launch {
                 settingsRepository.updateBypassConfig { it.copy(maxConcurrentImageDownloads = intent.count) }
             }
+            is SettingsIntent.ToggleDownloadWifiOnly -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(downloadWifiOnly = intent.enabled) }
+            }
+            is SettingsIntent.SelectAppThemeMode -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(appThemeMode = intent.mode) }
+            }
+            is SettingsIntent.ToggleDynamicColor -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(dynamicColorEnabled = intent.enabled) }
+            }
             is SettingsIntent.SelectDefaultReadMode -> viewModelScope.launch {
                 settingsRepository.updateReaderSettings { it.copy(defaultReadMode = intent.mode) }
             }
+            is SettingsIntent.SelectViewerBackground -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(viewerBackground = intent.background) }
+            }
+            is SettingsIntent.SelectColorFilter -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(colorFilter = intent.filter) }
+            }
+            is SettingsIntent.SelectImageScaleMode -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(imageScaleMode = intent.mode) }
+            }
+            is SettingsIntent.SelectOrientationLock -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(orientationLock = intent.lock) }
+            }
             is SettingsIntent.ToggleVolumeKeyNav -> viewModelScope.launch {
                 settingsRepository.updateReaderSettings { it.copy(volumeKeyNavigation = intent.enabled) }
+            }
+            is SettingsIntent.ToggleInvertVolumeKeys -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(invertVolumeKeys = intent.enabled) }
             }
             is SettingsIntent.ToggleInvertTapZones -> viewModelScope.launch {
                 settingsRepository.updateReaderSettings { it.copy(invertTapZones = intent.enabled) }
@@ -395,6 +487,12 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.ToggleAutoDoublePageOnUnfold -> viewModelScope.launch {
                 settingsRepository.updateReaderSettings { it.copy(autoDoublePageOnUnfold = intent.enabled) }
             }
+            is SettingsIntent.ToggleDoublePageLtr -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(doublePageLtr = intent.enabled) }
+            }
+            is SettingsIntent.ToggleDoublePageShiftOffset -> viewModelScope.launch {
+                settingsRepository.updateReaderSettings { it.copy(doublePageShiftOffset = intent.enabled) }
+            }
             is SettingsIntent.ToggleFlagSecure -> {
                 settingsRepository.setFlagSecure(intent.enabled)
             }
@@ -403,6 +501,25 @@ class SettingsViewModel @Inject constructor(
             }
             is SettingsIntent.ToggleBiometricLock -> {
                 settingsRepository.setBiometricLock(intent.enabled)
+            }
+            is SettingsIntent.SetLockTimeoutSeconds -> {
+                settingsRepository.setLockTimeoutSeconds(intent.seconds)
+            }
+            is SettingsIntent.ToggleHideNotificationTitles -> {
+                settingsRepository.setHideNotificationTitles(intent.hidden)
+            }
+            is SettingsIntent.ToggleDisguiseAppIcon -> viewModelScope.launch {
+                AppDisguiseManager.setDisguised(context, intent.disguised)
+                settingsRepository.setDisguiseAppIcon(intent.disguised)
+                _effects.emit(
+                    SettingsEffect.ShowMessage(
+                        if (intent.disguised) {
+                            "런처 아이콘과 앱 이름을 '계산기'로 위장했습니다."
+                        } else {
+                            "기본 앱 아이콘과 이름으로 복원했습니다."
+                        },
+                    ),
+                )
             }
             is SettingsIntent.SavePin -> viewModelScope.launch {
                 runCatching {
@@ -433,27 +550,28 @@ class SettingsViewModel @Inject constructor(
             }
             is SettingsIntent.ExportBackupToUri -> viewModelScope.launch {
                 runCatching {
-                    val backupJson = libraryRepository.exportBackupJson()
+                    val backupText = libraryRepository.exportBackupJson(intent.password)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(intent.uri)?.use { stream ->
-                            stream.write(backupJson.toByteArray(Charsets.UTF_8))
+                            stream.write(backupText.toByteArray(Charsets.UTF_8))
                         } ?: error("파일을 열 수 없습니다.")
                     }
                 }.onSuccess {
-                    _effects.emit(SettingsEffect.ShowMessage("JSON 백업 파일을 저장했습니다."))
+                    val encryptedNote = if (!intent.password.isNullOrBlank()) " (암호화됨)" else ""
+                    _effects.emit(SettingsEffect.ShowMessage("백업 파일을 저장했습니다.$encryptedNote"))
                 }.onFailure { e ->
                     _effects.emit(SettingsEffect.ShowMessage("백업 저장 실패: ${e.localizedMessage}"))
                 }
             }
             is SettingsIntent.ImportBackupFromUri -> viewModelScope.launch {
                 runCatching {
-                    val rawJson = withContext(Dispatchers.IO) {
+                    val rawText = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(intent.uri)?.bufferedReader()?.use { it.readText() }
                             ?: error("파일을 읽을 수 없습니다.")
                     }
-                    libraryRepository.importBackupJson(rawJson).getOrThrow()
+                    libraryRepository.importBackupJson(rawText, intent.password).getOrThrow()
                 }.onSuccess { count ->
-                    _effects.emit(SettingsEffect.ShowMessage("백업에서 ${count}개 항목을 복원했습니다."))
+                    _effects.emit(SettingsEffect.ShowMessage("백업에서 ${count}개 항목을 병합 복원했습니다."))
                 }.onFailure { e ->
                     _effects.emit(SettingsEffect.ShowMessage("백업 복원 실패: ${e.localizedMessage}"))
                 }
@@ -474,6 +592,7 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.ImportExternalFolderUri -> viewModelScope.launch {
                 externalLibraryImporter.importMangaFromTreeUri(intent.treeUri)
                     .onSuccess { summary ->
+                        refreshStorageUsage()
                         _effects.emit(
                             SettingsEffect.ShowMessage(
                                 "만화 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 오프라인 보관함으로 가져왔습니다.",
@@ -487,6 +606,7 @@ class SettingsViewModel @Inject constructor(
             is SettingsIntent.ImportExternalArchivesUris -> viewModelScope.launch {
                 externalLibraryImporter.importMangaArchives(intent.uris)
                     .onSuccess { summary ->
+                        refreshStorageUsage()
                         _effects.emit(
                             SettingsEffect.ShowMessage(
                                 "압축 파일 ${summary.importedCount}작품 (${summary.totalPages}페이지)을 가져왔습니다.",
@@ -496,6 +616,49 @@ class SettingsViewModel @Inject constructor(
                     .onFailure { e ->
                         _effects.emit(SettingsEffect.ShowMessage(e.localizedMessage ?: "압축 파일 가져오기 실패"))
                     }
+            }
+            is SettingsIntent.SaveWebDavConfig -> viewModelScope.launch {
+                settingsRepository.updateWebDavConfig { current ->
+                    current.copy(
+                        serverUrl = intent.serverUrl.trim(),
+                        username = intent.username.trim(),
+                        password = intent.password,
+                        remoteFileName = intent.remoteFileName.trim().ifBlank { "hentaichan-sync.json" },
+                        autoSyncOnStart = intent.autoSyncOnStart,
+                    )
+                }
+                _effects.emit(SettingsEffect.ShowMessage("WebDAV 설정을 저장했습니다."))
+            }
+            is SettingsIntent.TestWebDavConnection -> viewModelScope.launch {
+                _uiState.update { it.copy(isTestingWebDav = true, webDavStatusMessage = null) }
+                val candidate = WebDavConfig(
+                    serverUrl = intent.serverUrl.trim(),
+                    username = intent.username.trim(),
+                    password = intent.password,
+                    remoteFileName = intent.remoteFileName.trim().ifBlank { "hentaichan-sync.json" },
+                )
+                val msg = webDavSyncManager.testConnection(candidate)
+                    .getOrElse { it.localizedMessage ?: "WebDAV 연결에 실패했습니다." }
+                _uiState.update { it.copy(isTestingWebDav = false, webDavStatusMessage = msg) }
+                _effects.emit(SettingsEffect.ShowMessage(msg))
+            }
+            SettingsIntent.SyncWebDavNow -> viewModelScope.launch {
+                _uiState.update { it.copy(isSyncingWebDav = true, webDavStatusMessage = null) }
+                val res = webDavSyncManager.syncNow()
+                val msg = res.fold(
+                    onSuccess = {
+                        "동기화 완료 · 북마크 ${it.mergedBookmarks}건 · 기록 ${it.mergedHistory}건"
+                    },
+                    onFailure = { it.localizedMessage ?: "WebDAV 동기화에 실패했습니다." },
+                )
+                _uiState.update { it.copy(isSyncingWebDav = false, webDavStatusMessage = msg) }
+                _effects.emit(SettingsEffect.ShowMessage(msg))
+            }
+            SettingsIntent.RefreshStorageUsage -> refreshStorageUsage()
+            SettingsIntent.ClearImageCache -> viewModelScope.launch {
+                val freed = offlineStorageManager.clearImageCache()
+                refreshStorageUsage()
+                _effects.emit(SettingsEffect.ShowMessage("이미지 캐시 ${formatByteSize(freed)}를 비웠습니다."))
             }
             is SettingsIntent.ToggleAutoUpdateCheck -> viewModelScope.launch {
                 settingsRepository.setAutoUpdateCheck(intent.enabled)
@@ -731,6 +894,7 @@ class SettingsViewModel @Inject constructor(
             SettingsIntent.DeleteTranslationModels -> viewModelScope.launch {
                 translationOrchestrator.releaseMemory()
                 localModelManager.deleteAllModels()
+                refreshStorageUsage()
                 _effects.emit(SettingsEffect.ShowMessage("설치된 로컬 번역 모델을 모두 삭제했습니다."))
             }
             is SettingsIntent.ImportCustomModelUri -> viewModelScope.launch {
@@ -738,6 +902,7 @@ class SettingsViewModel @Inject constructor(
                 localModelManager.importCustomModel(intent.uri)
                     .onSuccess { name ->
                         translationOrchestrator.releaseMemory()
+                        refreshStorageUsage()
                         _effects.emit(SettingsEffect.ShowMessage("사용자 모델 불러오기 완료: $name"))
                     }
                     .onFailure { e ->
@@ -760,8 +925,50 @@ class SettingsViewModel @Inject constructor(
                     it.copy(confidenceThreshold = intent.confidence)
                 }
             }
+            is SettingsIntent.SelectTranslationTone -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(translationTone = intent.tone)
+                }
+            }
+            is SettingsIntent.SaveCustomPromptSuffix -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(customPromptSuffix = intent.suffix.trim())
+                }
+                _effects.emit(SettingsEffect.ShowMessage("커스텀 번역 지침을 저장했습니다."))
+            }
+            is SettingsIntent.ToggleAutoTranslateNonKorean -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(autoTranslateNonKorean = intent.enabled)
+                }
+            }
+            is SettingsIntent.SelectOverlayFontStyle -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(overlayFontStyle = intent.style)
+                }
+            }
+            is SettingsIntent.SetOverlayFontScale -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(overlayFontScale = intent.scale)
+                }
+            }
+            is SettingsIntent.SetOverlayStrokeWidth -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(overlayStrokeWidth = intent.width)
+                }
+            }
+            is SettingsIntent.SetOverlayOpacity -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(overlayOpacity = intent.opacity)
+                }
+            }
+            is SettingsIntent.ToggleOverlayEllipticalMask -> viewModelScope.launch {
+                settingsRepository.updateLocalTranslationSettings {
+                    it.copy(overlayEllipticalMask = intent.enabled)
+                }
+            }
             SettingsIntent.ClearTranslationCache -> viewModelScope.launch {
                 translationOrchestrator.clearCache()
+                refreshStorageUsage()
                 _effects.emit(SettingsEffect.ShowMessage("저장된 로컬 번역 캐시를 모두 비웠습니다."))
             }
         }
@@ -773,6 +980,13 @@ class SettingsViewModel @Inject constructor(
         val privacy: PrivacySettings,
         val update: AppUpdateSettings,
         val hapticsEnabled: Boolean,
+    )
+
+    private data class QuadBundle(
+        val bundle: SettingsBundle,
+        val tagCount: Int,
+        val masterFilters: Set<MasterFilterPreset>,
+        val webDav: WebDavConfig,
     )
 
     private data class TranslationStateBundle(

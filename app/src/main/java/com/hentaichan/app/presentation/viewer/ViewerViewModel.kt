@@ -1,5 +1,6 @@
 package com.hentaichan.app.presentation.viewer
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,10 +11,15 @@ import com.hentaichan.app.data.translation.CodexOAuthManager
 import com.hentaichan.app.data.translation.EmbeddedCodexGatewayServer
 import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
+import com.hentaichan.app.data.translation.TranslatedImageExporter
 import com.hentaichan.app.domain.model.GalleryDetail
+import com.hentaichan.app.domain.model.ImageScaleMode
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.model.ReaderColorFilter
+import com.hentaichan.app.domain.model.ReaderOrientationLock
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.ServerConfig
+import com.hentaichan.app.domain.model.ViewerBackground
 import com.hentaichan.app.domain.translation.CodexAuthCodec
 import com.hentaichan.app.domain.translation.CodexGatewaySource
 import com.hentaichan.app.domain.translation.CodexLoginState
@@ -51,6 +57,7 @@ data class ViewerUiState(
     val readMode: ReadMode = ReadMode.RTL,
     val manualReadModeOverride: ReadMode? = null,
     val readerSettings: ReaderSettings = ReaderSettings(),
+    val isIncognitoMode: Boolean = false,
     val showControls: Boolean = false,
     val isOfflineSource: Boolean = false,
     val thumbServerUrl: String = ServerConfig.DEFAULT_THUMB_SERVER_URL,
@@ -69,6 +76,15 @@ data class ViewerUiState(
     val codexAvailableModels: List<CodexModelOption> = emptyList(),
     val isLoadingCodexModels: Boolean = false,
     val codexModelsError: String? = null,
+    val bookmarkedPages: Set<Int> = emptySet(),
+    val galleryGlossary: Map<String, String> = emptyMap(),
+    val editingBubble: Pair<Int, TranslatedBubbleBlock>? = null,
+    val isRetranslatingSingleBubble: Boolean = false,
+    val isGlossaryDialogOpen: Boolean = false,
+    val isDisplaySheetOpen: Boolean = false,
+    val isAutoScrolling: Boolean = false,
+    val showEndOfGalleryDialog: Boolean = false,
+    val toastMessage: String? = null,
 )
 
 sealed interface ViewerIntent {
@@ -104,6 +120,29 @@ sealed interface ViewerIntent {
     data class SelectAccelerationMode(val mode: HardwareAccelerationMode) : ViewerIntent
     data object StartModelDownload : ViewerIntent
     data object CancelModelDownload : ViewerIntent
+    data object TogglePageBookmark : ViewerIntent
+    data class OpenBubbleEditor(val pageIndex: Int, val block: TranslatedBubbleBlock) : ViewerIntent
+    data object DismissBubbleEditor : ViewerIntent
+    data class SaveEditedBubble(val pageIndex: Int, val bubbleId: Int, val newText: String) : ViewerIntent
+    data class RetranslateSingleBubble(val pageIndex: Int, val block: TranslatedBubbleBlock, val hint: String) : ViewerIntent
+    data object OpenGlossaryDialog : ViewerIntent
+    data object DismissGlossaryDialog : ViewerIntent
+    data class SaveGlossary(val entries: Map<String, String>) : ViewerIntent
+    data object ToggleDisplaySheet : ViewerIntent
+    data class SelectViewerBackground(val background: ViewerBackground) : ViewerIntent
+    data class SelectColorFilter(val filter: ReaderColorFilter) : ViewerIntent
+    data class SetCustomBrightness(val brightness: Float) : ViewerIntent
+    data class SelectImageScaleMode(val scaleMode: ImageScaleMode) : ViewerIntent
+    data object ToggleDoublePageLtr : ViewerIntent
+    data object ToggleDoublePageShiftOffset : ViewerIntent
+    data class SelectOrientationLock(val lock: ReaderOrientationLock) : ViewerIntent
+    data object ToggleAutoScroll : ViewerIntent
+    data class SetAutoScrollSpeed(val speed: Int) : ViewerIntent
+    data class SaveCurrentPage(val includeTranslation: Boolean) : ViewerIntent
+    data class ShareCurrentPage(val includeTranslation: Boolean, val onUriReady: (Uri) -> Unit) : ViewerIntent
+    data object ShowEndOfGalleryPrompt : ViewerIntent
+    data object DismissEndOfGalleryPrompt : ViewerIntent
+    data object ConsumeToast : ViewerIntent
 }
 
 @HiltViewModel
@@ -114,6 +153,7 @@ class ViewerViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val localModelManager: LocalModelManager,
     private val translationOrchestrator: MangaTranslationOrchestrator,
+    private val translatedImageExporter: TranslatedImageExporter,
     private val embeddedCodexGatewayServer: EmbeddedCodexGatewayServer,
     private val codexOAuthManager: CodexOAuthManager,
     val volumeKeyDispatcher: VolumeKeyDispatcher,
@@ -141,6 +181,7 @@ class ViewerViewModel @Inject constructor(
 
     init {
         observeReaderSettings()
+        observePrivacyAndLibraryData()
         observeTranslationState()
         loadGallery()
         viewModelScope.launch {
@@ -148,16 +189,46 @@ class ViewerViewModel @Inject constructor(
         }
     }
 
+    private fun observePrivacyAndLibraryData() {
+        viewModelScope.launch {
+            settingsRepository.privacySettings.collect { privacy ->
+                _uiState.update { it.copy(isIncognitoMode = privacy.incognitoMode) }
+            }
+        }
+        viewModelScope.launch {
+            libraryRepository.observePageBookmarks(galleryId).collect { pages ->
+                _uiState.update { it.copy(bookmarkedPages = pages) }
+            }
+        }
+        viewModelScope.launch {
+            libraryRepository.observeGalleryGlossary(galleryId).collect { glossary ->
+                _uiState.update { it.copy(galleryGlossary = glossary) }
+            }
+        }
+    }
+
     private fun observeReaderSettings() {
         viewModelScope.launch {
             settingsRepository.readerSettings.collect { settings ->
-                val prevAutoCrop = _uiState.value.readerSettings.autoCropMargins
-                val autoCropChanged = prevAutoCrop != settings.autoCropMargins &&
+                val prev = _uiState.value.readerSettings
+                val autoCropChanged = prev.autoCropMargins != settings.autoCropMargins &&
                     _uiState.value.pageTranslations.isNotEmpty()
+                val shiftChanged = prev.doublePageShiftOffset != settings.doublePageShiftOffset
                 volumeKeyDispatcher.isVolumeNavigationEnabled = settings.volumeKeyNavigation
+                volumeKeyDispatcher.invertVolumeKeys = settings.invertVolumeKeys
                 _uiState.update { state ->
+                    val updatedSlots = if (shiftChanged && state.detail != null) {
+                        SpreadLayoutCalculator.buildSlots(
+                            pages = state.detail.pages,
+                            doublePageEnabled = state.readMode == ReadMode.DOUBLE_PAGE,
+                            shiftCoverOffset = settings.doublePageShiftOffset,
+                        )
+                    } else {
+                        state.slots
+                    }
                     state.copy(
                         readerSettings = settings,
+                        slots = updatedSlots,
                         pageTranslations = if (autoCropChanged) emptyMap() else state.pageTranslations,
                     )
                 }
@@ -221,6 +292,9 @@ class ViewerViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val settings = settingsRepository.readerSettings.first()
+            val translationSettings = settingsRepository.localTranslationSettings.first()
+            val perGalleryMode = settingsRepository.getPerGalleryReadMode(galleryId)
+            val resolvedReadMode = perGalleryMode ?: settings.defaultReadMode
             val config = galleryRepository.getServerConfig()
             val savedPage = if (initialPageArg > 0) {
                 initialPageArg
@@ -234,29 +308,43 @@ class ViewerViewModel @Inject constructor(
                 val clampedPage = savedPage.coerceIn(0, (detail.pages.size - 1).coerceAtLeast(0))
                 val slots = SpreadLayoutCalculator.buildSlots(
                     pages = detail.pages,
-                    doublePageEnabled = settings.defaultReadMode == ReadMode.DOUBLE_PAGE,
+                    doublePageEnabled = resolvedReadMode == ReadMode.DOUBLE_PAGE,
+                    shiftCoverOffset = settings.doublePageShiftOffset,
                 )
                 val isOffline = detail.pages.firstOrNull()?.image?.url?.startsWith("file://") == true
                 val hintCanonicals = detail.gallery.tags
                     .filter { it.namespace in HINT_NAMESPACES }
                     .map { it.canonical }
                 galleryTagHintsKorean = runCatching {
-                    galleryRepository.localizeTags(hintCanonicals).values.distinct().take(6)
+                    galleryRepository.localizeTags(hintCanonicals).values.distinct().take(8)
                 }.getOrDefault(emptyList())
 
+                val isKoreanGallery = detail.gallery.tags.any {
+                    it.namespace == "language" && it.name.equals("korean", ignoreCase = true)
+                }
+                val shouldAutoTranslate = translationSettings.autoTranslateNonKorean &&
+                    !isKoreanGallery &&
+                    localModelManager.isProfileReady(translationSettings)
+
+                activeEffectiveReadMode = resolvedReadMode
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         detail = detail,
                         slots = slots,
                         currentPageIndex = clampedPage,
-                        readMode = settings.defaultReadMode,
+                        readMode = resolvedReadMode,
+                        manualReadModeOverride = perGalleryMode,
                         readerSettings = settings,
                         isOfflineSource = isOffline,
                         thumbServerUrl = config.thumbServerUrl,
+                        isTranslationEnabled = it.isTranslationEnabled || shouldAutoTranslate,
                     )
                 }
                 persistReadingProgress(detail, clampedPage, config.thumbServerUrl)
+                if (_uiState.value.isTranslationEnabled) {
+                    scheduleTranslationForCurrentPage()
+                }
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(
@@ -285,10 +373,12 @@ class ViewerViewModel @Inject constructor(
             }
             is ViewerIntent.SelectReadMode -> {
                 val detail = _uiState.value.detail
+                val shiftOffset = _uiState.value.readerSettings.doublePageShiftOffset
                 val slots = detail?.let {
                     SpreadLayoutCalculator.buildSlots(
                         pages = it.pages,
                         doublePageEnabled = intent.mode == ReadMode.DOUBLE_PAGE,
+                        shiftCoverOffset = shiftOffset,
                     )
                 } ?: emptyList()
                 activeEffectiveReadMode = intent.mode
@@ -297,10 +387,11 @@ class ViewerViewModel @Inject constructor(
                         readMode = intent.mode,
                         manualReadModeOverride = intent.mode,
                         slots = slots,
+                        isAutoScrolling = if (intent.mode == ReadMode.VERTICAL) it.isAutoScrolling else false,
                     )
                 }
                 viewModelScope.launch {
-                    settingsRepository.updateReaderSettings { it.copy(defaultReadMode = intent.mode) }
+                    settingsRepository.setPerGalleryReadMode(galleryId, intent.mode)
                 }
                 if (_uiState.value.isTranslationEnabled) {
                     scheduleTranslationForCurrentPage()
@@ -348,6 +439,8 @@ class ViewerViewModel @Inject constructor(
                         if (_uiState.value.translationSettings.codexGatewaySource == CodexGatewaySource.EMBEDDED) {
                             runCatching { embeddedCodexGatewayServer.ensureStarted() }
                         }
+                    } else {
+                        translationOrchestrator.stopEmbeddedGateway()
                     }
                     settingsRepository.updateLocalTranslationSettings {
                         it.copy(backendMode = intent.mode)
@@ -459,6 +552,189 @@ class ViewerViewModel @Inject constructor(
             ViewerIntent.CancelModelDownload -> {
                 localModelManager.cancelDownload()
             }
+            ViewerIntent.TogglePageBookmark -> {
+                viewModelScope.launch {
+                    val pageIdx = _uiState.value.currentPageIndex
+                    val added = libraryRepository.togglePageBookmark(galleryId, pageIdx)
+                    _uiState.update {
+                        it.copy(toastMessage = if (added) "${pageIdx + 1}페이지를 북마크했습니다." else "${pageIdx + 1}페이지 북마크를 해제했습니다.")
+                    }
+                }
+            }
+            is ViewerIntent.OpenBubbleEditor -> {
+                _uiState.update { it.copy(editingBubble = intent.pageIndex to intent.block) }
+            }
+            ViewerIntent.DismissBubbleEditor -> {
+                _uiState.update { it.copy(editingBubble = null, isRetranslatingSingleBubble = false) }
+            }
+            is ViewerIntent.SaveEditedBubble -> {
+                viewModelScope.launch {
+                    val autoCrop = _uiState.value.readerSettings.autoCropMargins
+                    val updated = translationOrchestrator.updateCachedBubbleText(
+                        galleryId = galleryId,
+                        pageIndex = intent.pageIndex,
+                        autoCrop = autoCrop,
+                        bubbleId = intent.bubbleId,
+                        newTranslatedText = intent.newText,
+                    )
+                    if (updated != null) {
+                        updatePageStatus(intent.pageIndex, PageTranslationStatus.Completed(updated))
+                    } else {
+                        val existing = (_uiState.value.pageTranslations[intent.pageIndex] as? PageTranslationStatus.Completed)?.result
+                        if (existing != null) {
+                            val trimmed = intent.newText.trim()
+                            val blocks = if (trimmed.isEmpty()) {
+                                existing.blocks.filterNot { it.id == intent.bubbleId }
+                            } else {
+                                existing.blocks.map { if (it.id == intent.bubbleId) it.copy(translatedText = trimmed) else it }
+                            }
+                            updatePageStatus(intent.pageIndex, PageTranslationStatus.Completed(existing.copy(blocks = blocks)))
+                        }
+                    }
+                    _uiState.update { it.copy(editingBubble = null, toastMessage = "번역 문구를 수정했습니다.") }
+                }
+            }
+            is ViewerIntent.RetranslateSingleBubble -> {
+                viewModelScope.launch {
+                    val detail = _uiState.value.detail ?: return@launch
+                    val page = detail.pages.getOrNull(intent.pageIndex) ?: return@launch
+                    val currentRes = (_uiState.value.pageTranslations[intent.pageIndex] as? PageTranslationStatus.Completed)?.result
+                        ?: return@launch
+                    _uiState.update { it.copy(isRetranslatingSingleBubble = true) }
+                    val res = translationOrchestrator.retranslateSingleBubble(
+                        galleryId = galleryId,
+                        page = page,
+                        autoCrop = _uiState.value.readerSettings.autoCropMargins,
+                        currentResult = currentRes,
+                        bubble = intent.block,
+                        tagHintsKorean = galleryTagHintsKorean,
+                        customHint = intent.hint,
+                    )
+                    res.onSuccess { updated ->
+                        updatePageStatus(intent.pageIndex, PageTranslationStatus.Completed(updated))
+                        _uiState.update {
+                            it.copy(
+                                isRetranslatingSingleBubble = false,
+                                editingBubble = null,
+                                toastMessage = "말풍선을 다시 번역했습니다.",
+                            )
+                        }
+                    }.onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                isRetranslatingSingleBubble = false,
+                                toastMessage = err.localizedMessage ?: "재번역에 실패했습니다.",
+                            )
+                        }
+                    }
+                }
+            }
+            ViewerIntent.OpenGlossaryDialog -> _uiState.update { it.copy(isGlossaryDialogOpen = true) }
+            ViewerIntent.DismissGlossaryDialog -> _uiState.update { it.copy(isGlossaryDialogOpen = false) }
+            is ViewerIntent.SaveGlossary -> {
+                viewModelScope.launch {
+                    libraryRepository.saveGalleryGlossary(galleryId, intent.entries)
+                    _uiState.update {
+                        it.copy(
+                            isGlossaryDialogOpen = false,
+                            toastMessage = "작품 용어집(${intent.entries.size}개)을 저장했습니다.",
+                        )
+                    }
+                }
+            }
+            ViewerIntent.ToggleDisplaySheet -> _uiState.update { it.copy(isDisplaySheetOpen = !it.isDisplaySheetOpen) }
+            is ViewerIntent.SelectViewerBackground -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(viewerBackground = intent.background) }
+                }
+            }
+            is ViewerIntent.SelectColorFilter -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(colorFilter = intent.filter) }
+                }
+            }
+            is ViewerIntent.SetCustomBrightness -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(customBrightness = intent.brightness) }
+                }
+            }
+            is ViewerIntent.SelectImageScaleMode -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(imageScaleMode = intent.scaleMode) }
+                }
+            }
+            ViewerIntent.ToggleDoublePageLtr -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(doublePageLtr = !it.doublePageLtr) }
+                }
+            }
+            ViewerIntent.ToggleDoublePageShiftOffset -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(doublePageShiftOffset = !it.doublePageShiftOffset) }
+                }
+            }
+            is ViewerIntent.SelectOrientationLock -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(orientationLock = intent.lock) }
+                }
+            }
+            ViewerIntent.ToggleAutoScroll -> {
+                _uiState.update { it.copy(isAutoScrolling = !it.isAutoScrolling) }
+            }
+            is ViewerIntent.SetAutoScrollSpeed -> {
+                viewModelScope.launch {
+                    settingsRepository.updateReaderSettings { it.copy(autoScrollSpeed = intent.speed) }
+                }
+            }
+            is ViewerIntent.SaveCurrentPage -> {
+                viewModelScope.launch {
+                    val detail = _uiState.value.detail ?: return@launch
+                    val idx = _uiState.value.currentPageIndex
+                    val page = detail.pages.getOrNull(idx) ?: return@launch
+                    val blocks = (_uiState.value.pageTranslations[idx] as? PageTranslationStatus.Completed)
+                        ?.result?.blocks.orEmpty()
+                    val result = translatedImageExporter.savePageToPictures(
+                        page = page,
+                        blocks = blocks,
+                        renderOverlay = intent.includeTranslation && blocks.isNotEmpty(),
+                        fileNamePrefix = "g${detail.gallery.id}",
+                    )
+                    result.onSuccess { name ->
+                        _uiState.update { it.copy(toastMessage = "갤러리에 저장했습니다: $name") }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "저장에 실패했습니다.") }
+                    }
+                }
+            }
+            is ViewerIntent.ShareCurrentPage -> {
+                viewModelScope.launch {
+                    val detail = _uiState.value.detail ?: return@launch
+                    val idx = _uiState.value.currentPageIndex
+                    val page = detail.pages.getOrNull(idx) ?: return@launch
+                    val blocks = (_uiState.value.pageTranslations[idx] as? PageTranslationStatus.Completed)
+                        ?.result?.blocks.orEmpty()
+                    val result = translatedImageExporter.createShareableImageUri(
+                        page = page,
+                        blocks = blocks,
+                        renderOverlay = intent.includeTranslation && blocks.isNotEmpty(),
+                        fileNamePrefix = "g${detail.gallery.id}",
+                    )
+                    result.onSuccess { uri ->
+                        intent.onUriReady(uri)
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(toastMessage = err.localizedMessage ?: "공유 준비에 실패했습니다.") }
+                    }
+                }
+            }
+            ViewerIntent.ShowEndOfGalleryPrompt -> {
+                _uiState.update { it.copy(showEndOfGalleryDialog = true, isAutoScrolling = false) }
+            }
+            ViewerIntent.DismissEndOfGalleryPrompt -> {
+                _uiState.update { it.copy(showEndOfGalleryDialog = false) }
+            }
+            ViewerIntent.ConsumeToast -> {
+                _uiState.update { it.copy(toastMessage = null) }
+            }
         }
     }
 
@@ -485,13 +761,13 @@ class ViewerViewModel @Inject constructor(
         if (!state.isTranslationEnabled || detail.pages.isEmpty()) return
 
         val currentIdx = state.currentPageIndex
-        val autoCrop = state.readerSettings.autoCropMargins
         val readMode = activeEffectiveReadMode
         val prefetchEnabled = state.translationSettings.autoPrefetchNextPages
 
         val effectiveSlots = SpreadLayoutCalculator.buildSlots(
             pages = detail.pages,
             doublePageEnabled = readMode == ReadMode.DOUBLE_PAGE,
+            shiftCoverOffset = state.readerSettings.doublePageShiftOffset,
         )
         val currentSlot = effectiveSlots.getOrNull(
             SpreadLayoutCalculator.slotIndexForPage(effectiveSlots, currentIdx),
@@ -600,7 +876,7 @@ class ViewerViewModel @Inject constructor(
         if (pageIdx <= 0) return emptyList()
         val prevStatus = _uiState.value.pageTranslations[pageIdx - 1]
         return if (prevStatus is PageTranslationStatus.Completed) {
-            prevStatus.result.blocks.takeLast(2).map { it.translatedText }
+            prevStatus.result.blocks.takeLast(4).map { it.translatedText.take(60) }
         } else {
             emptyList()
         }
@@ -743,6 +1019,6 @@ class ViewerViewModel @Inject constructor(
     }
 
     private companion object {
-        val HINT_NAMESPACES = setOf("female", "male", "mixed", "other")
+        val HINT_NAMESPACES = setOf("female", "male", "mixed", "other", "parody", "character", "artist")
     }
 }

@@ -5,12 +5,19 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+data class ParsedBubbleTranslation(
+    val translated: String,
+    val original: String = "",
+)
+
 object MangaTranslationPromptCodec {
 
     private val thinkBlockRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
     private val unclosedThinkRegex = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
     private val numberedLineRegex = Regex("""^\s*[\[\(]?(\d{1,3})[\]\).:\-\s]+\s*(.+?)\s*$""")
     private val partialJsonPairRegex = Regex(""""(\d{1,3})"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    private val partialNestedPairRegex = Regex(""""(\d{1,3})"\s*:\s*\{[^{}]*?"t"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    private val partialNestedOrigRegex = Regex(""""(\d{1,3})"\s*:\s*\{[^{}]*?"o"\s*:\s*"((?:[^"\\]|\\.)*)"""")
     private val codeFenceRegex = Regex("""^```(?:json)?\s*|\s*```$""", RegexOption.MULTILINE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -18,7 +25,60 @@ object MangaTranslationPromptCodec {
         "Translate comic lines faithfully into concise natural colloquial Korean. Return ONLY JSON {\"1\":\"...\"}."
 
     val visionBubbleSystemPrompt: String =
-        "You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. Read the text inside each numbered bubble and translate it faithfully into concise, natural colloquial Korean matching tone, register, exclamations, and SFX without censoring or softening. Return ONLY a JSON object mapping each bubble number string to its Korean translation, e.g. {\"1\":\"...\",\"2\":\"...\"}. Omit any bubble that contains no readable text."
+        "You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. Read the text inside each numbered bubble and translate it faithfully into concise, natural colloquial Korean matching tone, register, exclamations, and SFX without censoring or softening. Return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. Omit any bubble that contains no readable text."
+
+    fun buildSystemPrompt(
+        tone: TranslationTone = TranslationTone.NATURAL,
+        customPromptSuffix: String = "",
+        glossary: Map<String, String> = emptyMap(),
+    ): String {
+        val sb = StringBuilder()
+        sb.append("Translate comic lines faithfully into ")
+        sb.append(tone.promptInstruction)
+        sb.append(". Return ONLY JSON {\"1\":\"...\"}.")
+        appendGlossaryAndCustom(sb, glossary, customPromptSuffix)
+        return sb.toString()
+    }
+
+    fun buildVisionSystemPrompt(
+        tone: TranslationTone = TranslationTone.NATURAL,
+        customPromptSuffix: String = "",
+        glossary: Map<String, String> = emptyMap(),
+    ): String {
+        val sb = StringBuilder()
+        sb.append("You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. ")
+        sb.append("Read the text inside each numbered bubble and translate it faithfully into ")
+        sb.append(tone.promptInstruction)
+        sb.append(" without censoring or softening. ")
+        sb.append("Return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. ")
+        sb.append("Omit any bubble that contains no readable text.")
+        appendGlossaryAndCustom(sb, glossary, customPromptSuffix)
+        return sb.toString()
+    }
+
+    private fun appendGlossaryAndCustom(
+        sb: StringBuilder,
+        glossary: Map<String, String>,
+        customPromptSuffix: String,
+    ) {
+        val cleanGlossary = glossary.entries
+            .mapNotNull { (k, v) ->
+                val ck = k.trim()
+                val cv = v.trim()
+                if (ck.isNotEmpty() && cv.isNotEmpty()) ck to cv else null
+            }
+            .take(40)
+        if (cleanGlossary.isNotEmpty()) {
+            sb.append("\nMandatory glossary (use exact Korean terms):\n")
+            for ((src, dst) in cleanGlossary) {
+                sb.append("- ").append(src).append(" -> ").append(dst).append('\n')
+            }
+        }
+        val cleanCustom = customPromptSuffix.trim().take(400)
+        if (cleanCustom.isNotEmpty()) {
+            sb.append("\nAdditional style instructions: ").append(cleanCustom)
+        }
+    }
 
     fun buildVisionBubbleUserPrompt(
         bubbleIds: List<Int>,
@@ -26,13 +86,13 @@ object MangaTranslationPromptCodec {
         previousPageContext: List<String> = emptyList(),
     ): String {
         val sb = StringBuilder()
-        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(6)
+        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(8)
         if (hints.isNotEmpty()) {
             sb.append("힌트: ").append(hints.joinToString(", ")).append('\n')
         }
-        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(2)
+        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(4)
         if (prev.isNotEmpty()) {
-            sb.append("이전 대사: ").append(prev.joinToString(" / ") { it.take(40) }).append('\n')
+            sb.append("이전 대사: ").append(prev.joinToString(" / ") { it.take(60) }).append('\n')
         }
         sb.append("번역할 말풍선 번호: ").append(bubbleIds.joinToString(", "))
         return sb.toString()
@@ -45,13 +105,13 @@ object MangaTranslationPromptCodec {
         disableThinking: Boolean = true,
     ): String {
         val sb = StringBuilder()
-        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(6)
+        val hints = tagHintsKorean.filter { it.isNotBlank() }.distinct().take(8)
         if (hints.isNotEmpty()) {
             sb.append("힌트: ").append(hints.joinToString(", ")).append('\n')
         }
-        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(2)
+        val prev = previousPageContext.filter { it.isNotBlank() }.takeLast(4)
         if (prev.isNotEmpty()) {
-            sb.append("이전: ").append(prev.joinToString(" / ") { it.take(40) }).append('\n')
+            sb.append("이전: ").append(prev.joinToString(" / ") { it.take(60) }).append('\n')
         }
         for ((id, text) in bubbles) {
             val sanitized = text.replace('\n', ' ').trim()
@@ -63,51 +123,80 @@ object MangaTranslationPromptCodec {
         return sb.toString().trimEnd()
     }
 
-    fun parsePartialResponse(
+    fun parsePartialRichResponse(
         rawStream: String,
         expectedIds: List<Int>,
-    ): Map<Int, String> {
+    ): Map<Int, ParsedBubbleTranslation> {
         val cleaned = stripThinkingAndFences(rawStream)
         if (cleaned.isEmpty()) return emptyMap()
         val expectedSet = expectedIds.toSet()
-        val result = LinkedHashMap<Int, String>()
-        for (match in partialJsonPairRegex.findAll(cleaned)) {
+        val origById = HashMap<Int, String>()
+        for (match in partialNestedOrigRegex.findAll(cleaned)) {
             val id = match.groupValues[1].toIntOrNull() ?: continue
             if (id !in expectedSet) continue
             val rawVal = match.groupValues[2]
-            val decoded = runCatching {
-                json.decodeFromString<String>("\"$rawVal\"")
-            }.getOrDefault(rawVal).trim()
+            val decoded = decodeJsonStringFragment(rawVal)
+            if (decoded.isNotEmpty()) origById[id] = decoded
+        }
+
+        val result = LinkedHashMap<Int, ParsedBubbleTranslation>()
+        for (match in partialNestedPairRegex.findAll(cleaned)) {
+            val id = match.groupValues[1].toIntOrNull() ?: continue
+            if (id !in expectedSet) continue
+            val decoded = decodeJsonStringFragment(match.groupValues[2])
             if (decoded.isNotEmpty()) {
-                result[id] = decoded
+                result[id] = ParsedBubbleTranslation(
+                    translated = decoded,
+                    original = origById[id].orEmpty(),
+                )
+            }
+        }
+        for (match in partialJsonPairRegex.findAll(cleaned)) {
+            val id = match.groupValues[1].toIntOrNull() ?: continue
+            if (id !in expectedSet || id in result) continue
+            val decoded = decodeJsonStringFragment(match.groupValues[2])
+            if (decoded.isNotEmpty()) {
+                result[id] = ParsedBubbleTranslation(translated = decoded)
             }
         }
         if (result.isNotEmpty()) return result
-        return parseNumberedLines(cleaned, expectedSet)
+        return parseNumberedLines(cleaned, expectedSet).mapValues { (_, v) ->
+            ParsedBubbleTranslation(translated = v)
+        }
     }
 
-    fun parseBatchResponse(
+    fun parsePartialResponse(
+        rawStream: String,
+        expectedIds: List<Int>,
+    ): Map<Int, String> = parsePartialRichResponse(rawStream, expectedIds).mapValues { it.value.translated }
+
+    fun parseBatchRichResponse(
         rawOutput: String,
         expectedIds: List<Int>,
-    ): Map<Int, String> {
+    ): Map<Int, ParsedBubbleTranslation> {
         val cleaned = stripThinkingAndFences(rawOutput)
         if (cleaned.isEmpty()) return emptyMap()
 
         val expectedSet = expectedIds.toSet()
-        val fromJson = parseJsonObjectMap(cleaned, expectedSet)
+        val fromJson = parseRichJsonObjectMap(cleaned, expectedSet)
         if (fromJson.isNotEmpty()) return fromJson
 
-        val fromPartial = parsePartialResponse(cleaned, expectedIds)
+        val fromPartial = parsePartialRichResponse(cleaned, expectedIds)
         if (fromPartial.isNotEmpty()) return fromPartial
 
         if (expectedIds.size == 1) {
             val single = cleaned.trim().trim('"')
             if (single.isNotEmpty()) {
-                return mapOf(expectedIds.first() to single)
+                return mapOf(expectedIds.first() to ParsedBubbleTranslation(translated = single))
             }
         }
         return emptyMap()
     }
+
+    fun parseBatchResponse(
+        rawOutput: String,
+        expectedIds: List<Int>,
+    ): Map<Int, String> = parseBatchRichResponse(rawOutput, expectedIds).mapValues { it.value.translated }
 
     fun stripThinkingAndFences(raw: String): String {
         return raw
@@ -117,17 +206,40 @@ object MangaTranslationPromptCodec {
             .trim()
     }
 
-    private fun parseJsonObjectMap(text: String, expectedIds: Set<Int>): Map<Int, String> {
+    private fun decodeJsonStringFragment(rawVal: String): String {
+        return runCatching {
+            json.decodeFromString<String>("\"$rawVal\"")
+        }.getOrDefault(rawVal).trim()
+    }
+
+    private fun parseRichJsonObjectMap(text: String, expectedIds: Set<Int>): Map<Int, ParsedBubbleTranslation> {
         val jsonSlice = extractFirstJsonObject(text) ?: return emptyMap()
         val element = runCatching { json.parseToJsonElement(jsonSlice) }.getOrNull() as? JsonObject
             ?: return emptyMap()
-        val result = LinkedHashMap<Int, String>()
+        val result = LinkedHashMap<Int, ParsedBubbleTranslation>()
         for ((key, value) in element) {
             val id = key.trim().trim('[', ']', '#').toIntOrNull() ?: continue
             if (id !in expectedIds) continue
-            val translated = (value as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            if (translated.isNotEmpty()) {
-                result[id] = translated
+            when (value) {
+                is JsonPrimitive -> {
+                    val translated = value.contentOrNull?.trim().orEmpty()
+                    if (translated.isNotEmpty()) {
+                        result[id] = ParsedBubbleTranslation(translated = translated)
+                    }
+                }
+                is JsonObject -> {
+                    val translated = (value["t"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: (value["translated"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: (value["ko"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: ""
+                    val original = (value["o"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: (value["original"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: ""
+                    if (translated.isNotEmpty()) {
+                        result[id] = ParsedBubbleTranslation(translated = translated, original = original)
+                    }
+                }
+                else -> Unit
             }
         }
         return result

@@ -3,6 +3,9 @@ package com.hentaichan.app.data.translation
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.hentaichan.app.domain.translation.DetectedBubble
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class BubbleColorPalette(
@@ -12,11 +15,15 @@ data class BubbleColorPalette(
 
 object BubbleColorSampler {
 
+    private const val DARK_TEXT = 0xFF121216.toInt()
+    private const val LIGHT_TEXT = 0xFFF7F7FA.toInt()
+    private const val MIN_CONTRAST_RATIO = 4.5
+
     fun sample(bitmap: Bitmap, bubble: DetectedBubble): BubbleColorPalette {
         val maxX = (bitmap.width - 1).coerceAtLeast(0)
         val maxY = (bitmap.height - 1).coerceAtLeast(0)
         if (maxX == 0 || maxY == 0) {
-            return BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
+            return BubbleColorPalette(0xFFFFFFFF.toInt(), DARK_TEXT)
         }
 
         val left = (bubble.balloonLeft ?: bubble.left).roundToInt().coerceIn(0, maxX)
@@ -31,14 +38,25 @@ object BubbleColorSampler {
         val sampleT = (top + insetY).coerceIn(0, maxY)
         val sampleB = (bottom - insetY).coerceIn(sampleT, maxY)
 
+        val rowLen = (sampleR - sampleL + 1).coerceAtLeast(1)
+        val colLen = (sampleB - sampleT + 1).coerceAtLeast(1)
+        val topRow = IntArray(rowLen)
+        val bottomRow = IntArray(rowLen)
+        val leftCol = IntArray(colLen)
+        val rightCol = IntArray(colLen)
+
+        bitmap.getPixels(topRow, 0, rowLen, sampleL, sampleT, rowLen, 1)
+        bitmap.getPixels(bottomRow, 0, rowLen, sampleL, sampleB, rowLen, 1)
+        bitmap.getPixels(leftCol, 0, 1, sampleL, sampleT, 1, colLen)
+        bitmap.getPixels(rightCol, 0, 1, sampleR, sampleT, 1, colLen)
+
         val samplesR = IntArray(32)
         val samplesG = IntArray(32)
         val samplesB = IntArray(32)
         var count = 0
 
-        fun collect(x: Int, y: Int) {
+        fun collectPixel(px: Int) {
             if (count >= samplesR.size) return
-            val px = bitmap.getPixel(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
             samplesR[count] = Color.red(px)
             samplesG[count] = Color.green(px)
             samplesB[count] = Color.blue(px)
@@ -48,16 +66,16 @@ object BubbleColorSampler {
         val steps = 7
         for (i in 0..steps) {
             val frac = i / steps.toFloat()
-            val x = (sampleL + (sampleR - sampleL) * frac).roundToInt()
-            val y = (sampleT + (sampleB - sampleT) * frac).roundToInt()
-            collect(x, sampleT)
-            collect(x, sampleB)
-            collect(sampleL, y)
-            collect(sampleR, y)
+            val rx = ((rowLen - 1) * frac).roundToInt().coerceIn(0, rowLen - 1)
+            val cy = ((colLen - 1) * frac).roundToInt().coerceIn(0, colLen - 1)
+            collectPixel(topRow[rx])
+            collectPixel(bottomRow[rx])
+            collectPixel(leftCol[cy])
+            collectPixel(rightCol[cy])
         }
 
         if (count == 0) {
-            return BubbleColorPalette(0xFFFFFFFF.toInt(), 0xFF141414.toInt())
+            return BubbleColorPalette(0xFFFFFFFF.toInt(), DARK_TEXT)
         }
 
         val sortedR = samplesR.copyOf(count).apply { sort() }
@@ -72,23 +90,59 @@ object BubbleColorSampler {
         if (bubble.isFreeText) {
             return if (luminance < 135f) {
                 BubbleColorPalette(
-                    backgroundColorArgb = 0xCC121216.toInt(),
-                    textColorArgb = 0xFFF8F8FA.toInt(),
+                    backgroundColorArgb = 0xD6121216.toInt(),
+                    textColorArgb = LIGHT_TEXT,
                 )
             } else {
                 BubbleColorPalette(
-                    backgroundColorArgb = 0xE6FAFAFC.toInt(),
-                    textColorArgb = 0xFF141418.toInt(),
+                    backgroundColorArgb = 0xEBF8F8FA.toInt(),
+                    textColorArgb = DARK_TEXT,
                 )
             }
         }
 
-        val bg = when {
+        var bg = when {
             luminance >= 225f -> Color.rgb(252, 252, 253)
             luminance <= 35f -> Color.rgb(18, 18, 22)
             else -> Color.rgb(r, g, b)
         }
-        val fg = if (luminance >= 140f) 0xFF121216.toInt() else 0xFFF7F7FA.toInt()
+        val contrastDark = contrastRatio(bg, DARK_TEXT)
+        val contrastLight = contrastRatio(bg, LIGHT_TEXT)
+        val fg = if (contrastDark >= contrastLight) DARK_TEXT else LIGHT_TEXT
+        val bestContrast = max(contrastDark, contrastLight)
+        if (bestContrast < MIN_CONTRAST_RATIO) {
+            bg = if (fg == DARK_TEXT) {
+                blendChannel(r, g, b, target = 248, factor = 0.55f)
+            } else {
+                blendChannel(r, g, b, target = 20, factor = 0.55f)
+            }
+        }
         return BubbleColorPalette(backgroundColorArgb = bg, textColorArgb = fg)
+    }
+
+    private fun blendChannel(r: Int, g: Int, b: Int, target: Int, factor: Float): Int {
+        val nr = (r + (target - r) * factor).roundToInt().coerceIn(0, 255)
+        val ng = (g + (target - g) * factor).roundToInt().coerceIn(0, 255)
+        val nb = (b + (target - b) * factor).roundToInt().coerceIn(0, 255)
+        return Color.rgb(nr, ng, nb)
+    }
+
+    internal fun contrastRatio(argb1: Int, argb2: Int): Double {
+        val l1 = relativeLuminance(argb1)
+        val l2 = relativeLuminance(argb2)
+        val bright = max(l1, l2)
+        val dark = min(l1, l2)
+        return (bright + 0.05) / (dark + 0.05)
+    }
+
+    private fun relativeLuminance(argb: Int): Double {
+        val r = linearize(((argb shr 16) and 0xFF) / 255.0)
+        val g = linearize(((argb shr 8) and 0xFF) / 255.0)
+        val b = linearize((argb and 0xFF) / 255.0)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    private fun linearize(channel: Double): Double {
+        return if (channel <= 0.03928) channel / 12.92 else ((channel + 0.055) / 1.055).pow(2.4)
     }
 }
