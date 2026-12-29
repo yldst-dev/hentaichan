@@ -1,0 +1,106 @@
+name: Backup to Google Drive
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gdrive-backup-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure rclone is installed
+        run: |
+          if ! command -v rclone >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq rclone
+          fi
+          rclone version | head -n 1
+
+      - name: Configure rclone
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "RCLONE_CONF secret is missing." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$RCLONE_CONF" > "$RUNNER_TEMP/rclone.conf"
+          chmod 600 "$RUNNER_TEMP/rclone.conf"
+
+      - name: Backup source and archive to Google Drive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          COMMIT_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          CONF="$RUNNER_TEMP/rclone.conf"
+          REMOTE="$(rclone --config "$CONF" listremotes | head -n 1 | tr -d '\r')"
+          if [ -z "$REMOTE" ]; then
+            echo "No remote found in rclone.conf." >&2
+            exit 1
+          fi
+
+          DEST_BASE="${REMOTE}Github/Backups/${REPO_NAME}"
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          TIMESTAMP="$(date -u +%Y%m%d-%H%M%SZ)"
+          WORK_DIR="$RUNNER_TEMP/backup-work"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR/latest" "$WORK_DIR/archive" "$WORK_DIR/release-assets"
+
+          IS_TAG=false
+          TAG_NAME=""
+          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ]; then
+            IS_TAG=true
+            TAG_NAME="$RELEASE_TAG"
+          elif [[ "$REF_FULL" == refs/tags/* ]]; then
+            IS_TAG=true
+            TAG_NAME="$REF_NAME"
+          fi
+
+          if [ "$IS_TAG" = "true" ]; then
+            SAFE_TAG="${TAG_NAME//\//-}"
+            ZIP_FILE="$WORK_DIR/archive/${REPO_NAME}-${SAFE_TAG}.zip"
+            git archive --format=zip --prefix="${REPO_NAME}-${SAFE_TAG}/" HEAD -o "$ZIP_FILE"
+            rclone --config "$CONF" copy "$ZIP_FILE" "${DEST_BASE}/releases/${SAFE_TAG}" --stats-one-line
+            if [ "$EVENT_NAME" = "release" ]; then
+              gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --dir "$WORK_DIR/release-assets" || true
+              if [ -n "$(ls -A "$WORK_DIR/release-assets" 2>/dev/null)" ]; then
+                rclone --config "$CONF" copy "$WORK_DIR/release-assets" "${DEST_BASE}/releases/${SAFE_TAG}" --stats-one-line
+              fi
+            fi
+          else
+            ZIP_FILE="$WORK_DIR/archive/${REPO_NAME}-${TIMESTAMP}-${SHORT_SHA}.zip"
+            git archive --format=zip --prefix="${REPO_NAME}/" HEAD -o "$ZIP_FILE"
+            git archive --format=tar HEAD | tar -x -C "$WORK_DIR/latest"
+            rclone --config "$CONF" sync "$WORK_DIR/latest" "${DEST_BASE}/latest" --fast-list --transfers 8 --checkers 16 --delete-during --stats-one-line
+            rclone --config "$CONF" copy "$ZIP_FILE" "${DEST_BASE}/snapshots" --stats-one-line
+          fi
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/rclone.conf" "$RUNNER_TEMP/backup-work"
