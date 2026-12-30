@@ -8,9 +8,9 @@ describe("GetLandingContentUseCase", () => {
 
     expect(overview.content.release.version).toBe("v1.6.0");
     expect(overview.content.features).toHaveLength(4);
-    expect(overview.content.architectureLayers).toHaveLength(3);
-    expect(overview.seedOptions).toHaveLength(3);
-    expect(overview.themeModeOptions).toHaveLength(3);
     expect(overview.recommendedRelease.id).toBe("windows");
+
+    const expressive = container.resolveMotionSchemeUseCase.execute("expressive");
+    expect(expressive.fastSpatial.stiffness).toBe(800);
   });
 });

@@ -8,9 +8,6 @@ export interface PlatformRelease {
   readonly fileName: string;
   readonly downloadUrl: string;
   readonly headline: string;
-  readonly summary: string;
-  readonly highlights: readonly string[];
-  readonly installNote: string;
 }
 
 export interface AppReleaseInfo {
@@ -19,6 +16,5 @@ export interface AppReleaseInfo {
   readonly releasePageUrl: string;
   readonly repositoryUrl: string;
   readonly licenseUrl: string;
-  readonly ciWorkflowUrl: string;
   readonly platforms: readonly PlatformRelease[];
 }

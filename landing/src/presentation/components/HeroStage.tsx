@@ -1,15 +1,32 @@
 import { useRef } from "react";
 import { motion, useScroll, useTransform } from "framer-motion";
-import { ArrowDownRight } from "lucide-react";
+import type {
+  AppReleaseInfo,
+  PlatformRelease,
+} from "../../domain/entities/appRelease";
 import type { HeroContent } from "../../domain/entities/featureShowcase";
+import {
+  toSpringTransition,
+  useMotionScheme,
+} from "../context/MotionSchemeContext";
+import { ExpressiveSplitButton } from "./m3/ExpressiveSplitButton";
 
 interface HeroStageProps {
   readonly hero: HeroContent;
-  readonly version: string;
+  readonly release: AppReleaseInfo;
+  readonly recommendedRelease: PlatformRelease;
 }
 
-export function HeroStage({ hero, version }: HeroStageProps) {
+export function HeroStage({
+  hero,
+  release,
+  recommendedRelease,
+}: HeroStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const motionScheme = useMotionScheme();
+  const slowSpatial = toSpringTransition(motionScheme.slowSpatial);
+  const defaultEffects = toSpringTransition(motionScheme.defaultEffects);
+
   const { scrollYProgress } = useScroll({
     target: stageRef,
     offset: ["start end", "end start"],
@@ -19,53 +36,58 @@ export function HeroStage({ hero, version }: HeroStageProps) {
   return (
     <section
       id="top"
-      className="bg-[var(--md-surface)] px-5 pb-16 pt-28 sm:px-8 sm:pb-24 sm:pt-32"
+      className="bg-[var(--md-surface)] px-5 pb-16 pt-24 sm:px-8 sm:pb-24 sm:pt-28"
     >
       <div className="mx-auto max-w-6xl">
-        <div className="mx-auto max-w-4xl text-center">
+        <div className="mx-auto max-w-3xl text-center">
           <motion.h1
-            initial={{ opacity: 0, y: 18 }}
+            initial={{ opacity: 0, y: 22 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-            className="hero-display font-bold text-[var(--md-on-surface)]"
+            transition={{ y: slowSpatial, opacity: defaultEffects }}
+            className="hero-display text-[var(--md-on-surface)]"
           >
             {hero.headline}
           </motion.h1>
 
           <motion.p
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-            className="body-copy mx-auto mt-6 max-w-2xl text-[var(--md-on-surface-variant)]"
+            transition={{
+              y: { ...slowSpatial, delay: 0.06 },
+              opacity: { ...defaultEffects, delay: 0.06 },
+            }}
+            className="body-copy mx-auto mt-5 max-w-xl text-[var(--md-on-surface-variant)]"
           >
             {hero.subtitle}
           </motion.p>
 
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.14, ease: [0.22, 1, 0.36, 1] }}
-            className="mt-8 flex flex-col items-center justify-center gap-3"
+            transition={{
+              y: { ...slowSpatial, delay: 0.12 },
+              opacity: { ...defaultEffects, delay: 0.12 },
+            }}
+            className="mt-8 flex justify-center"
           >
-            <a
-              href="#platforms"
-              className="body-copy inline-flex min-h-13 items-center gap-2.5 rounded-full bg-[var(--md-primary)] px-8 py-3.5 font-semibold text-[var(--md-on-primary)] transition-opacity duration-200 hover:opacity-90"
-            >
-              <span>{hero.primaryCtaLabel}</span>
-              <ArrowDownRight className="h-5 w-5" aria-hidden="true" />
-            </a>
-            <p className="small-copy metric-figure text-[var(--md-on-surface-variant)]">
-              최신 정식 버전 {version} Android, macOS, Windows 동시 지원
-            </p>
+            <ExpressiveSplitButton
+              primaryLabel={`${recommendedRelease.name} ${recommendedRelease.packageFormat} 내려받기`}
+              primaryHref={recommendedRelease.downloadUrl}
+              platforms={release.platforms}
+            />
           </motion.div>
         </div>
 
         <motion.div
           ref={stageRef}
-          initial={{ opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.65, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          className="mt-12 overflow-hidden rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[#EFEBF2] sm:mt-16 sm:rounded-[36px]"
+          initial={{ opacity: 0, y: 28, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{
+            y: { ...slowSpatial, delay: 0.16 },
+            scale: { ...slowSpatial, delay: 0.16 },
+            opacity: { ...defaultEffects, delay: 0.16 },
+          }}
+          className="mt-10 overflow-hidden rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[#EFEBF2] sm:mt-12 sm:rounded-[36px]"
         >
           <div className="aspect-[16/9] w-full overflow-hidden">
             <motion.img

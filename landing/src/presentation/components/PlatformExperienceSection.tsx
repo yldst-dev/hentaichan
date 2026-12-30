@@ -1,16 +1,32 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Download, Keyboard } from "lucide-react";
+import { Keyboard, Laptop, Monitor, Smartphone } from "lucide-react";
 import type {
   AppReleaseInfo,
   PlatformId,
   PlatformRelease,
 } from "../../domain/entities/appRelease";
+import {
+  toSpringTransition,
+  useMotionScheme,
+} from "../context/MotionSchemeContext";
+import { ExpressiveButton } from "./m3/ExpressiveButton";
+import { ExpressiveConnectedGroup } from "./m3/ExpressiveConnectedGroup";
 
 interface PlatformExperienceSectionProps {
   readonly release: AppReleaseInfo;
   readonly recommendedRelease: PlatformRelease;
   readonly onOpenShortcuts: () => void;
+}
+
+function renderPlatformIcon(id: PlatformId) {
+  if (id === "android") {
+    return <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  }
+  if (id === "macos") {
+    return <Laptop className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  }
+  return <Monitor className="h-4 w-4 shrink-0" aria-hidden="true" />;
 }
 
 export function PlatformExperienceSection({
@@ -21,6 +37,11 @@ export function PlatformExperienceSection({
   const [selectedPlatformId, setSelectedPlatformId] = useState<PlatformId>(
     recommendedRelease.id,
   );
+  const motionScheme = useMotionScheme();
+  const spatialSpring = toSpringTransition(motionScheme.defaultSpatial);
+  const fastSpring = toSpringTransition(motionScheme.fastSpatial);
+  const effectsSpring = toSpringTransition(motionScheme.defaultEffects);
+  const fastEffects = toSpringTransition(motionScheme.fastEffects);
 
   const activePlatform =
     release.platforms.find((item) => item.id === selectedPlatformId) ??
@@ -29,130 +50,118 @@ export function PlatformExperienceSection({
   const isDesktopPlatform =
     activePlatform.id === "macos" || activePlatform.id === "windows";
 
-  return (
-    <section id="platforms" className="px-5 py-20 sm:px-8 sm:py-28">
-      <div className="mx-auto max-w-6xl">
-        <div className="flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl">
-            <h2 className="section-heading font-bold text-[var(--md-on-surface)]">
-              모바일과 데스크톱 어디서나 자연스럽게
-            </h2>
-            <p className="body-copy mt-4 text-[var(--md-on-surface-variant)]">
-              각 운영체제의 창 구조, 그래픽 가속, 키 저장소를 그대로 활용해 네이티브 앱처럼 동작합니다.
-            </p>
-          </div>
+  const platformItems = release.platforms.map((platform) => ({
+    id: platform.id,
+    label: platform.name,
+  }));
 
-          <div
+  return (
+    <section id="platforms" className="scroll-mt-20 px-5 py-16 sm:px-8 sm:py-24">
+      <div className="mx-auto max-w-6xl">
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <h2 className="section-heading text-[var(--md-on-surface)]">
+            어디서나 같은 경험
+          </h2>
+
+          <ExpressiveConnectedGroup
+            items={platformItems}
+            selectedId={activePlatform.id}
+            onSelect={setSelectedPlatformId}
+            ariaLabel="지원 운영체제 선택"
             role="tablist"
-            aria-label="지원 운영체제 선택"
-            className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[var(--md-outline-variant)]/60 bg-[var(--md-surface-container-high)] p-2"
-          >
-            {release.platforms.map((platform) => {
-              const isSelected = platform.id === activePlatform.id;
-              return (
-                <button
-                  key={platform.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setSelectedPlatformId(platform.id)}
-                  className={`body-copy relative inline-flex min-h-12 items-center justify-center rounded-full px-6 py-3 font-medium transition-colors duration-200 ${
-                    isSelected
-                      ? "text-[var(--md-on-primary)]"
-                      : "text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]"
-                  }`}
-                >
-                  {isSelected && (
-                    <motion.span
-                      layoutId="activePlatformTab"
-                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                      className="absolute inset-0 rounded-full bg-[var(--md-primary)]"
-                    />
-                  )}
-                  <span className="relative z-10">{platform.name}</span>
-                </button>
-              );
-            })}
-          </div>
+            emphasis="filled"
+          />
         </div>
 
-        <div className="mt-10 overflow-hidden rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[var(--md-surface-container-low)]">
+        <div className="mt-8 overflow-hidden rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[var(--md-surface-container-low)]">
           <div className="aspect-[16/9] max-h-[460px] w-full overflow-hidden border-b border-[var(--md-outline-variant)]/45 bg-[#EFEBF2]">
             <img
               src="/images/hentaichan/platform-ecosystem.jpg"
-              alt="스마트폰과 노트북, 데스크톱 디스플레이가 하나의 보라색 코어 라인으로 이어진 스튜디오 장면"
+              alt="스마트폰과 노트북, 데스크톱 디스플레이가 하나의 코어 라인으로 이어진 스튜디오 장면"
               className="h-full w-full object-cover object-center"
             />
           </div>
 
-          <div className="p-6 sm:p-10">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activePlatform.id}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:gap-12"
-              >
-                <div className="lg:col-span-6">
+          <div className="flex flex-col items-start justify-between gap-6 p-6 sm:p-10 lg:flex-row lg:items-center">
+            <div className="min-h-[64px] max-w-xl">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activePlatform.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ y: spatialSpring, opacity: effectsSpring }}
+                >
                   <p className="small-copy metric-figure font-semibold text-[var(--md-primary)]">
                     {activePlatform.requirement}
                   </p>
-                  <h3 className="section-heading mt-2 font-bold text-[var(--md-on-surface)]">
+                  <h3 className="section-heading mt-1.5 text-[var(--md-on-surface)]">
                     {activePlatform.headline}
                   </h3>
-                  <p className="body-copy mt-4 text-[var(--md-on-surface-variant)]">
-                    {activePlatform.summary}
-                  </p>
-                  <p className="small-copy mt-5 text-[var(--md-on-surface-variant)]">
-                    {activePlatform.installNote}
-                  </p>
-                </div>
+                </motion.div>
+              </AnimatePresence>
+            </div>
 
-                <div className="flex flex-col justify-between gap-8 lg:col-span-6">
-                  <ul className="space-y-3.5">
-                    {activePlatform.highlights.map((highlight) => (
-                      <li
-                        key={highlight}
-                        className="body-copy flex items-start gap-3 text-[var(--md-on-surface)]"
-                      >
-                        <Check
-                          className="mt-1 h-4 w-4 shrink-0 text-[var(--md-primary)]"
-                          aria-hidden="true"
-                        />
-                        <span>{highlight}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <div className="flex flex-wrap items-center gap-4 border-t border-[var(--md-outline-variant)]/50 pt-6">
-                    <a
-                      href={activePlatform.downloadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="body-copy inline-flex min-h-12 items-center gap-2.5 rounded-full bg-[var(--md-primary)] px-7 py-3 font-semibold text-[var(--md-on-primary)] transition-opacity duration-200 hover:opacity-90"
+            <div className="flex shrink-0 items-center">
+              <motion.div layout="position" transition={spatialSpring}>
+                <ExpressiveButton
+                  variant="filled"
+                  size="md"
+                  href={activePlatform.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="whitespace-nowrap"
+                >
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span
+                      key={activePlatform.id}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ y: fastSpring, opacity: fastEffects }}
+                      className="inline-flex items-center gap-2.5"
                     >
-                      <Download className="h-4 w-4" aria-hidden="true" />
+                      {renderPlatformIcon(activePlatform.id)}
                       <span>
-                        {activePlatform.name}용 {activePlatform.packageFormat} 내려받기
+                        {activePlatform.name} {activePlatform.packageFormat} 내려받기
                       </span>
-                    </a>
-
-                    {isDesktopPlatform && (
-                      <button
-                        type="button"
-                        onClick={onOpenShortcuts}
-                        className="body-copy inline-flex min-h-12 items-center gap-2 rounded-full border border-[var(--md-outline-variant)]/70 bg-[var(--md-surface-container-lowest)] px-6 py-3 font-medium text-[var(--md-on-surface)] transition-colors duration-200 hover:bg-[var(--md-surface-container-high)]"
-                      >
-                        <Keyboard className="h-4 w-4 text-[var(--md-primary)]" aria-hidden="true" />
-                        <span>단축키 안내 보기</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+                    </motion.span>
+                  </AnimatePresence>
+                </ExpressiveButton>
               </motion.div>
-            </AnimatePresence>
+
+              <AnimatePresence initial={false}>
+                {isDesktopPlatform && (
+                  <motion.div
+                    key="desktop-shortcuts-action"
+                    initial={{ opacity: 0, width: 0, marginLeft: 0, scale: 0.88 }}
+                    animate={{ opacity: 1, width: "auto", marginLeft: 12, scale: 1 }}
+                    exit={{ opacity: 0, width: 0, marginLeft: 0, scale: 0.88 }}
+                    transition={{
+                      width: spatialSpring,
+                      marginLeft: spatialSpring,
+                      scale: spatialSpring,
+                      opacity: effectsSpring,
+                    }}
+                    style={{ transformOrigin: "right center" }}
+                    className="overflow-hidden"
+                  >
+                    <ExpressiveButton
+                      variant="outlined"
+                      size="md"
+                      onClick={onOpenShortcuts}
+                      className="whitespace-nowrap"
+                    >
+                      <Keyboard
+                        className="h-4 w-4 shrink-0 text-[var(--md-primary)]"
+                        aria-hidden="true"
+                      />
+                      <span>단축키</span>
+                    </ExpressiveButton>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </div>

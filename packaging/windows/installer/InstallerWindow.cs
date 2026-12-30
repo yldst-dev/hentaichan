@@ -103,6 +103,18 @@ namespace HentaiChanInstaller
             Grid rootGrid = new Grid();
             rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(232) });
             rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rootGrid.SizeChanged += delegate
+            {
+                if (rootGrid.ActualWidth > 0 && rootGrid.ActualHeight > 0)
+                {
+                    RectangleGeometry clip = new RectangleGeometry(
+                        new Rect(0, 0, rootGrid.ActualWidth, rootGrid.ActualHeight),
+                        19,
+                        19);
+                    clip.Freeze();
+                    rootGrid.Clip = clip;
+                }
+            };
 
             UIElement leftPane = BuildLeftBrandPane();
             Grid.SetColumn(leftPane, 0);

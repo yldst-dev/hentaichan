@@ -20,7 +20,7 @@ namespace HentaiChanInstaller
         public static string GetInstallerVersion()
         {
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
-            if (v == null) return "1.7.0";
+            if (v == null) return "1.7.1";
             return string.Format("{0}.{1}.{2}", v.Major, v.Minor, v.Build);
         }
 

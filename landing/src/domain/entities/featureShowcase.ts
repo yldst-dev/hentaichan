@@ -1,4 +1,5 @@
 import type { AppReleaseInfo } from "./appRelease";
+import type { MaterialShapeId } from "./materialShape";
 
 export type FeatureId = "viewer" | "translation" | "network" | "library";
 
@@ -10,12 +11,11 @@ export interface FeatureSpecItem {
 export interface FeatureModule {
   readonly id: FeatureId;
   readonly tabLabel: string;
+  readonly expressiveShape: MaterialShapeId;
   readonly headline: string;
   readonly summary: string;
   readonly imagePath: string;
   readonly imageAlt: string;
-  readonly keyPoints: readonly string[];
-  readonly modalIntro: string;
   readonly specs: readonly FeatureSpecItem[];
 }
 
@@ -25,18 +25,9 @@ export interface ShortcutBinding {
   readonly action: string;
 }
 
-export interface ArchitectureLayer {
-  readonly id: string;
-  readonly moduleName: string;
-  readonly title: string;
-  readonly summary: string;
-  readonly technologies: readonly string[];
-}
-
 export interface HeroContent {
   readonly headline: string;
   readonly subtitle: string;
-  readonly primaryCtaLabel: string;
   readonly imagePath: string;
   readonly imageAlt: string;
 }
@@ -45,6 +36,5 @@ export interface LandingContent {
   readonly hero: HeroContent;
   readonly features: readonly FeatureModule[];
   readonly shortcuts: readonly ShortcutBinding[];
-  readonly architectureLayers: readonly ArchitectureLayer[];
   readonly release: AppReleaseInfo;
 }

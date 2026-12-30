@@ -1,19 +1,6 @@
-export type MaterialSeedId = "berry" | "ochre" | "sage";
+export type MaterialSeedId = "berry" | "ochre" | "sage" | "ocean";
 
-export type ThemeMode = "light" | "dark" | "amoled";
-
-export interface MaterialSeedOption {
-  readonly id: MaterialSeedId;
-  readonly label: string;
-  readonly description: string;
-  readonly swatchLight: string;
-  readonly swatchDark: string;
-}
-
-export interface ThemeModeOption {
-  readonly id: ThemeMode;
-  readonly label: string;
-}
+export type ThemeMode = "light" | "dark";
 
 export interface MaterialColorTokens {
   readonly primary: string;
@@ -21,9 +8,16 @@ export interface MaterialColorTokens {
   readonly primaryContainer: string;
   readonly onPrimaryContainer: string;
   readonly secondary: string;
+  readonly onSecondary: string;
   readonly secondaryContainer: string;
   readonly onSecondaryContainer: string;
+  readonly tertiary: string;
+  readonly onTertiary: string;
+  readonly tertiaryContainer: string;
+  readonly onTertiaryContainer: string;
   readonly surface: string;
+  readonly surfaceDim: string;
+  readonly surfaceBright: string;
   readonly onSurface: string;
   readonly onSurfaceVariant: string;
   readonly surfaceContainerLowest: string;
@@ -33,6 +27,9 @@ export interface MaterialColorTokens {
   readonly surfaceContainerHighest: string;
   readonly outline: string;
   readonly outlineVariant: string;
+  readonly inverseSurface: string;
+  readonly inverseOnSurface: string;
+  readonly inversePrimary: string;
   readonly backdropScrim: string;
   readonly colorScheme: "light" | "dark";
 }
