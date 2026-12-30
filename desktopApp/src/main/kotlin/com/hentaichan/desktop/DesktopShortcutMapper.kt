@@ -3,6 +3,7 @@ package com.hentaichan.desktop
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
@@ -19,6 +20,7 @@ data class KeyInput(
     val isShift: Boolean,
     val isCtrl: Boolean,
     val isMeta: Boolean,
+    val isAlt: Boolean = false,
 )
 
 object DesktopShortcutMapper {
@@ -31,6 +33,7 @@ object DesktopShortcutMapper {
         isShift = event.isShiftPressed,
         isCtrl = event.isCtrlPressed,
         isMeta = event.isMetaPressed,
+        isAlt = event.isAltPressed,
     )
 
     fun map(
@@ -78,6 +81,10 @@ object DesktopShortcutMapper {
         if (input.key == Key.F11) return AppShortcutEvent.ToggleFullscreen
 
         if (isTextInputFocused) return null
+
+        if (input.isAlt && !isViewerActive && input.key == Key.DirectionLeft) {
+            return AppShortcutEvent.NavigateBack
+        }
 
         if (input.key == Key.Slash && input.isShift) {
             return AppShortcutEvent.OpenShortcutHelp

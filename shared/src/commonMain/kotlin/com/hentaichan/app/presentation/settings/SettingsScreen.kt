@@ -1916,7 +1916,7 @@ private fun DataAndAppCategoryContent(
 
         SettingsSwitchRow(
             title = "앱 실행 시 자동 업데이트 확인",
-            subtitle = "12시간 주기로 GitHub 릴리스의 새 버전을 확인하고 자동 설치를 안내합니다.",
+            subtitle = "앱 실행 시 가장 먼저 GitHub 릴리스의 새 버전을 확인하고 자동 업데이트를 안내합니다.",
             checked = uiState.updateSettings.autoCheckEnabled,
             onCheckedChange = { onIntent(SettingsIntent.ToggleAutoUpdateCheck(it)) },
         )

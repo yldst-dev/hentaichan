@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,11 +33,14 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import coil3.SingletonImageLoader
+import com.hentaichan.app.data.update.AppUpdateChecker
+import com.hentaichan.app.data.update.StartupUpdateState
 import com.hentaichan.app.di.AppContainer
 import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.domain.model.AppThemeMode
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.domain.model.ReaderSettings
+import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.UpdateFeedParser
 import com.hentaichan.app.platform.AppShortcutEvent
 import com.hentaichan.app.platform.DesktopBackgroundWorkScheduler
@@ -57,9 +61,17 @@ import com.hentaichan.app.presentation.common.LocalFoldPosture
 import com.hentaichan.app.presentation.lock.AppLockOverlay
 import com.hentaichan.app.presentation.navigation.HentaiChanRootApp
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
+import com.hentaichan.app.presentation.update.AppUpdateDialog
+import com.hentaichan.app.presentation.update.StartupUpdateGate
+import io.github.vinceglb.filekit.FileKit
 import kotlinx.coroutines.launch
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.Properties
 import javax.swing.SwingUtilities
@@ -72,19 +84,31 @@ private const val MIN_HEIGHT_PX = 640
 private val MAC_TITLE_BAR_HEIGHT = 28.dp
 
 private fun configureDesktopGraphicsProperties() {
-    val defaults = mapOf(
-        "apple.awt.application.name" to "HentaiChan",
-        "apple.awt.application.appearance" to "system",
-        "skiko.renderApi" to "METAL",
-        "skiko.vsync.enabled" to "true",
-        "skiko.buffering" to "TRIPLE",
-        "skiko.rendering.macos.metalSynchronousLiveResize" to "true",
-        "skiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately" to "true",
-        "skiko.vsync.framelimit.fallback.enabled" to "false",
-        "skiko.swing.frame.pacing" to "true",
-        "sun.java2d.metal" to "true",
-        "compose.scrolling.smooth.enabled" to "true",
-    )
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    val isMac = os.contains("mac")
+    val isWindows = os.contains("win")
+
+    val defaults = buildMap {
+        put("skiko.vsync.enabled", "true")
+        put("skiko.vsync.framelimit.fallback.enabled", "false")
+        put("skiko.swing.frame.pacing", "true")
+        put("compose.scrolling.smooth.enabled", "true")
+        if (isMac) {
+            put("apple.awt.application.name", "HentaiChan")
+            put("apple.awt.application.appearance", "system")
+            put("skiko.renderApi", "METAL")
+            put("skiko.buffering", "TRIPLE")
+            put("skiko.rendering.macos.metalSynchronousLiveResize", "true")
+            put("skiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately", "true")
+            put("sun.java2d.metal", "true")
+        } else if (isWindows) {
+            put("skiko.renderApi", "DIRECT3D")
+            put("skiko.buffering", "TRIPLE")
+            put("skiko.rendering.windows.direct3DSynchronousLiveResize", "true")
+            put("skiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately", "true")
+            put("sun.java2d.d3d", "true")
+        }
+    }
     defaults.forEach { (key, value) ->
         if (System.getProperty(key).isNullOrBlank()) {
             System.setProperty(key, value)
@@ -96,22 +120,40 @@ fun main() {
     configureDesktopGraphicsProperties()
 
     var bringWindowToFront: () -> Unit = {}
-    val updateFeedUrl = System.getProperty("hentaichan.updateFeedUrl").orEmpty().trim()
-    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.5.0"
-    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 6
+    var requestAppExit: () -> Unit = {}
+    var activeWindowRef: Window? = null
+    val updateFeedUrl = System.getProperty("hentaichan.updateFeedUrl")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: AppUpdateChecker.DEFAULT_UPDATE_FEED_URL
+    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.6.0"
+    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 7
     val environment = DesktopPlatformEnvironment(
         appVersionName = appVersionName,
         appVersionCode = appVersionCode,
         updateFeedUrl = updateFeedUrl,
         onBringToForeground = { bringWindowToFront() },
     )
+    runCatching {
+        FileKit.init(
+            appId = "HentaiChan",
+            filesDir = environment.appFilesDir,
+            cacheDir = environment.appCacheDir,
+        )
+    }
     val fileSystem = DesktopPlatformFileSystem()
-    val filePicker = DesktopPlatformFilePicker()
+    val filePicker = DesktopPlatformFilePicker(windowProvider = { activeWindowRef })
     val container = AppContainer(
         environment = environment,
         fileSystem = fileSystem,
         workSchedulerFactory = { DesktopBackgroundWorkScheduler(it) },
-        updateInstallerFactory = { DesktopUpdateInstaller(environment, it.apiOkHttpClient) },
+        updateInstallerFactory = {
+            DesktopUpdateInstaller(
+                environment = environment,
+                okHttpClient = it.apiOkHttpClient,
+                onRequestAppExit = { SwingUtilities.invokeLater { requestAppExit() } },
+            )
+        },
     )
     SingletonImageLoader.setSafe { container.buildImageLoader() }
     container.startBackgroundInit()
@@ -128,15 +170,18 @@ fun main() {
         val privacySettings by container.settingsRepository.privacySettings.collectAsState()
         val readerSettings by container.settingsRepository.readerSettings.collectAsState(initial = ReaderSettings())
         val isPrivacyHydrated by container.settingsRepository.isPrivacyHydrated.collectAsState()
+        val startupUpdateState by container.appUpdateChecker.startupState.collectAsState()
         val availableUpdate by container.appUpdateChecker.availableUpdate.collectAsState()
         val updateInstallState by container.appUpdateChecker.installState.collectAsState()
+        val isViewerActive by shortcutDispatcher.viewerActiveState.collectAsState()
 
         var isUnlocked by remember { mutableStateOf(false) }
         var showShortcutHelp by remember { mutableStateOf(false) }
         val appScope = rememberCoroutineScope()
 
         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
-        val isOverlayBlocking = isLocked || showShortcutHelp
+        val isStartupUpdateActive = startupUpdateState !is StartupUpdateState.Ready
+        val isOverlayBlocking = isLocked || showShortcutHelp || isStartupUpdateActive
 
         val systemDark = isSystemInDarkTheme()
         val effectiveDarkTheme = when (readerSettings.appThemeMode) {
@@ -195,19 +240,32 @@ fun main() {
         }
 
         LaunchedEffect(Unit) {
-            container.appUpdateChecker.checkForUpdate(manual = false)
+            container.appUpdateChecker.runStartupCheck()
         }
 
         val windowIcon = remember { loadAppWindowIcon() }
+        var lastFloatingSize by remember { mutableStateOf(savedSize) }
+
+        LaunchedEffect(windowState.placement, windowState.size) {
+            if (windowState.placement == WindowPlacement.Floating) {
+                lastFloatingSize = windowState.size
+            }
+        }
+
+        fun closeApplication() {
+            saveWindowSize(environment.appFilesDir, lastFloatingSize)
+            container.shutdown()
+            exitApplication()
+        }
+
+        requestAppExit = ::closeApplication
+
         Window(
-            onCloseRequest = {
-                saveWindowSize(environment.appFilesDir, windowState.size)
-                container.shutdown()
-                exitApplication()
-            },
+            onCloseRequest = ::closeApplication,
             state = windowState,
             title = "HentaiChan",
             icon = windowIcon,
+            undecorated = environment.isWindows,
             onPreviewKeyEvent = { keyEvent ->
                 val mapped = DesktopShortcutMapper.map(
                     input = DesktopShortcutMapper.fromKeyEvent(keyEvent, isMacOs = environment.isMacOs),
@@ -219,23 +277,67 @@ fun main() {
             },
         ) {
             LaunchedEffect(window) {
+                activeWindowRef = window
                 window.minimumSize = Dimension(MIN_WIDTH_PX, MIN_HEIGHT_PX)
                 if (environment.isMacOs) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
                     window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
+                } else if (environment.isWindows) {
+                    syncWindowsMaximizedBounds(window)
                 }
                 bringWindowToFront = {
                     SwingUtilities.invokeLater {
+                        if (window.extendedState and java.awt.Frame.ICONIFIED != 0) {
+                            window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
+                        }
                         window.toFront()
                         window.requestFocus()
                     }
                 }
             }
 
-            LaunchedEffect(window, effectiveDarkTheme, readerSettings.appThemeMode) {
+            if (environment.isWindows) {
+                DisposableEffect(window, effectiveDarkTheme, isViewerActive, windowState.placement) {
+                    val effectiveWindowDark = effectiveDarkTheme || isViewerActive
+                    val borderRgb = if (effectiveWindowDark) 0x2F2F36 else 0xD8D6E0
+                    val applyDwm = {
+                        WindowsDwmBridge.applyWindowStyle(
+                            window = window,
+                            darkMode = effectiveWindowDark,
+                            roundedCorners = windowState.placement == WindowPlacement.Floating,
+                            borderColorRgb = borderRgb,
+                        )
+                    }
+                    val compListener = object : ComponentAdapter() {
+                        override fun componentMoved(e: ComponentEvent?) {
+                            syncWindowsMaximizedBounds(window)
+                        }
+
+                        override fun componentResized(e: ComponentEvent?) {
+                            syncWindowsMaximizedBounds(window)
+                        }
+                    }
+                    val winListener = object : WindowAdapter() {
+                        override fun windowOpened(e: WindowEvent?) {
+                            syncWindowsMaximizedBounds(window)
+                            applyDwm()
+                        }
+                    }
+                    window.addComponentListener(compListener)
+                    window.addWindowListener(winListener)
+                    SwingUtilities.invokeLater { applyDwm() }
+                    onDispose {
+                        window.removeComponentListener(compListener)
+                        window.removeWindowListener(winListener)
+                    }
+                }
+            }
+
+            LaunchedEffect(window, effectiveDarkTheme, isViewerActive, readerSettings.appThemeMode, windowState.placement) {
+                val effectiveWindowDark = effectiveDarkTheme || isViewerActive
                 val awtBg = when {
-                    readerSettings.appThemeMode == AppThemeMode.AMOLED -> Color(0x00, 0x00, 0x00)
+                    readerSettings.appThemeMode == AppThemeMode.AMOLED || isViewerActive -> Color(0x00, 0x00, 0x00)
                     effectiveDarkTheme -> Color(0x13, 0x13, 0x16)
                     else -> Color(0xFA, 0xF9, 0xFC)
                 }
@@ -245,108 +347,110 @@ fun main() {
                 if (environment.isMacOs) {
                     window.rootPane.putClientProperty(
                         "apple.awt.windowAppearance",
-                        if (effectiveDarkTheme) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua",
+                        if (effectiveWindowDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua",
                     )
                 }
             }
 
-            MenuBar {
-                Menu("이동", mnemonic = 'G') {
-                    Item(
-                        text = "탐색",
-                        shortcut = KeyShortcut(Key.One, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.SelectTab(0)) },
-                    )
-                    Item(
-                        text = "라이브러리",
-                        shortcut = KeyShortcut(Key.Two, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.SelectTab(1)) },
-                    )
-                    Item(
-                        text = "설정",
-                        shortcut = KeyShortcut(Key.Comma, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.SelectTab(2)) },
-                    )
-                    Separator()
-                    Item(
-                        text = "검색",
-                        shortcut = KeyShortcut(Key.F, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.FocusSearch) },
-                    )
-                    Item(
-                        text = "필터 및 정렬",
-                        shortcut = KeyShortcut(Key.K, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.OpenFilterSheet) },
-                    )
-                    Item(
-                        text = "새로고침",
-                        shortcut = KeyShortcut(Key.R, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.Refresh) },
-                    )
-                    Separator()
-                    Item(
-                        text = if (effectiveDarkTheme) "라이트 모드로 전환" else "다크 모드로 전환",
-                        onClick = { toggleDarkLightTheme() },
-                    )
-                }
+            if (environment.isMacOs) {
+                MenuBar {
+                    Menu("이동", mnemonic = 'G') {
+                        Item(
+                            text = "탐색",
+                            shortcut = KeyShortcut(Key.One, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.SelectTab(0)) },
+                        )
+                        Item(
+                            text = "라이브러리",
+                            shortcut = KeyShortcut(Key.Two, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.SelectTab(1)) },
+                        )
+                        Item(
+                            text = "설정",
+                            shortcut = KeyShortcut(Key.Comma, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.SelectTab(2)) },
+                        )
+                        Separator()
+                        Item(
+                            text = "검색",
+                            shortcut = KeyShortcut(Key.F, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.FocusSearch) },
+                        )
+                        Item(
+                            text = "필터 및 정렬",
+                            shortcut = KeyShortcut(Key.K, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.OpenFilterSheet) },
+                        )
+                        Item(
+                            text = "새로고침",
+                            shortcut = KeyShortcut(Key.R, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.Refresh) },
+                        )
+                        Separator()
+                        Item(
+                            text = if (effectiveDarkTheme) "라이트 모드로 전환" else "다크 모드로 전환",
+                            onClick = { toggleDarkLightTheme() },
+                        )
+                    }
 
-                Menu("뷰어", mnemonic = 'V') {
-                    Item(
-                        text = "전체 화면 전환",
-                        shortcut = KeyShortcut(Key.F, ctrl = true, meta = environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.ToggleFullscreen) },
-                    )
-                    Separator()
-                    Item(
-                        text = "우→좌 읽기",
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.RTL)) },
-                    )
-                    Item(
-                        text = "좌→우 읽기",
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.LTR)) },
-                    )
-                    Item(
-                        text = "세로 스크롤",
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.VERTICAL)) },
-                    )
-                    Item(
-                        text = "양면 보기",
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.DOUBLE_PAGE)) },
-                    )
-                    Separator()
-                    Item(
-                        text = "AI 번역 토글",
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerToggleTranslation) },
-                    )
-                    Item(
-                        text = "확대",
-                        shortcut = KeyShortcut(Key.Equals, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerZoomDelta(1.25f)) },
-                    )
-                    Item(
-                        text = "축소",
-                        shortcut = KeyShortcut(Key.Minus, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerZoomDelta(0.8f)) },
-                    )
-                    Item(
-                        text = "배율 초기화",
-                        shortcut = KeyShortcut(Key.Zero, meta = environment.isMacOs, ctrl = !environment.isMacOs),
-                        onClick = { handleShortcut(AppShortcutEvent.ViewerZoomReset) },
-                    )
-                }
+                    Menu("뷰어", mnemonic = 'V') {
+                        Item(
+                            text = "전체 화면 전환",
+                            shortcut = KeyShortcut(Key.F, ctrl = true, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.ToggleFullscreen) },
+                        )
+                        Separator()
+                        Item(
+                            text = "우→좌 읽기",
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.RTL)) },
+                        )
+                        Item(
+                            text = "좌→우 읽기",
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.LTR)) },
+                        )
+                        Item(
+                            text = "세로 스크롤",
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.VERTICAL)) },
+                        )
+                        Item(
+                            text = "양면 보기",
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerSelectReadMode(ReadMode.DOUBLE_PAGE)) },
+                        )
+                        Separator()
+                        Item(
+                            text = "AI 번역 토글",
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerToggleTranslation) },
+                        )
+                        Item(
+                            text = "확대",
+                            shortcut = KeyShortcut(Key.Equals, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerZoomDelta(1.25f)) },
+                        )
+                        Item(
+                            text = "축소",
+                            shortcut = KeyShortcut(Key.Minus, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerZoomDelta(0.8f)) },
+                        )
+                        Item(
+                            text = "배율 초기화",
+                            shortcut = KeyShortcut(Key.Zero, meta = true),
+                            onClick = { handleShortcut(AppShortcutEvent.ViewerZoomReset) },
+                        )
+                    }
 
-                Menu("도움말", mnemonic = 'H') {
-                    Item(
-                        text = "키보드 단축키",
-                        shortcut = KeyShortcut(Key.F1),
-                        onClick = { showShortcutHelp = true },
-                    )
-                    Item(
-                        text = "업데이트 확인",
-                        onClick = {
-                            appScope.launch { container.appUpdateChecker.checkForUpdate(manual = true) }
-                        },
-                    )
+                    Menu("도움말", mnemonic = 'H') {
+                        Item(
+                            text = "키보드 단축키",
+                            shortcut = KeyShortcut(Key.F1),
+                            onClick = { showShortcutHelp = true },
+                        )
+                        Item(
+                            text = "업데이트 확인",
+                            onClick = {
+                                appScope.launch { container.appUpdateChecker.checkForUpdate(manual = true) }
+                            },
+                        )
+                    }
                 }
             }
 
@@ -358,7 +462,21 @@ fun main() {
             }
             val appHaptics = remember { AppHaptics(enabled = false) }
             val showIntegratedMacTitleBar = environment.isMacOs && windowState.placement != WindowPlacement.Fullscreen
-            val titleBarInset = if (showIntegratedMacTitleBar) MAC_TITLE_BAR_HEIGHT else 0.dp
+            val showIntegratedWindowsTitleBar = environment.isWindows && windowState.placement != WindowPlacement.Fullscreen
+            val titleBarInset = when {
+                showIntegratedMacTitleBar -> MAC_TITLE_BAR_HEIGHT
+                showIntegratedWindowsTitleBar -> WINDOWS_TITLE_BAR_HEIGHT
+                else -> 0.dp
+            }
+
+            fun toggleWindowsMaximize() {
+                syncWindowsMaximizedBounds(window)
+                windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
+                    WindowPlacement.Floating
+                } else {
+                    WindowPlacement.Maximized
+                }
+            }
 
             CompositionLocalProvider(
                 LocalAppContainer provides container,
@@ -382,25 +500,20 @@ fun main() {
                         return@HentaiChanTheme
                     }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        HentaiChanRootApp(
-                            windowWidthSizeClass = widthSizeClass,
-                            isPrivacyModeActive = false,
-                            onTogglePrivacyMode = {},
-                            onTriggerPrivacyShield = {},
-                            loadInitialTabName = { container.settingsRepository.loadLastMainTab() },
-                            onPersistTabName = { tabName -> container.settingsRepository.setLastMainTab(tabName) },
-                        )
-
-                        if (showIntegratedMacTitleBar) {
-                            WindowDraggableArea(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(MAC_TITLE_BAR_HEIGHT)
-                                    .align(Alignment.TopStart),
-                            )
+                    fun startUpdateDownload(update: AppUpdateCheckResult.UpdateAvailable) {
+                        if (container.updateInstaller.isDirectInstallerUrl(update.release.downloadUrl)) {
+                            appScope.launch {
+                                container.appUpdateChecker.downloadAndInstall(update.release)
+                            }
+                        } else {
+                            if (UpdateFeedParser.isSafeHttpsUrl(update.release.releasePageUrl)) {
+                                environment.openExternalUrl(update.release.releasePageUrl)
+                            }
+                            container.appUpdateChecker.dismissPrompt()
                         }
+                    }
 
+                    Box(modifier = Modifier.fillMaxSize()) {
                         if (isLocked) {
                             AppLockOverlay(
                                 privacySettings = privacySettings,
@@ -409,24 +522,40 @@ fun main() {
                                 onVerifyPin = { pin -> container.settingsRepository.verifyPin(pin) },
                                 onUnlocked = { isUnlocked = true },
                             )
+                        } else if (isStartupUpdateActive) {
+                            StartupUpdateGate(
+                                startupState = startupUpdateState,
+                                installState = updateInstallState,
+                                installerLabel = container.updateInstaller.installerLabel,
+                                onDownloadAndInstall = ::startUpdateDownload,
+                                onOpenInstallPermission = {},
+                                onLaunchDownloaded = { file ->
+                                    container.appUpdateChecker.launchDownloadedInstaller(file)
+                                },
+                                onSkip = { version ->
+                                    appScope.launch {
+                                        container.appUpdateChecker.skipVersion(version)
+                                    }
+                                },
+                                onContinueToApp = { container.appUpdateChecker.dismissPrompt() },
+                            )
                         } else {
+                            HentaiChanRootApp(
+                                windowWidthSizeClass = widthSizeClass,
+                                isPrivacyModeActive = false,
+                                onTogglePrivacyMode = {},
+                                onTriggerPrivacyShield = {},
+                                loadInitialTabName = { container.settingsRepository.loadLastMainTab() },
+                                onPersistTabName = { tabName -> container.settingsRepository.setLastMainTab(tabName) },
+                            )
+
                             availableUpdate?.let { update ->
-                                DesktopUpdateDialog(
+                                AppUpdateDialog(
                                     update = update,
                                     installState = updateInstallState,
                                     installerLabel = container.updateInstaller.installerLabel,
-                                    onDownloadAndInstall = {
-                                        if (container.updateInstaller.isDirectInstallerUrl(update.release.downloadUrl)) {
-                                            appScope.launch {
-                                                container.appUpdateChecker.downloadAndInstall(update.release)
-                                            }
-                                        } else {
-                                            if (UpdateFeedParser.isSafeHttpsUrl(update.release.releasePageUrl)) {
-                                                environment.openExternalUrl(update.release.releasePageUrl)
-                                            }
-                                            container.appUpdateChecker.dismissPrompt()
-                                        }
-                                    },
+                                    onDownloadAndInstall = { startUpdateDownload(update) },
+                                    onOpenInstallPermission = {},
                                     onLaunchDownloaded = { file ->
                                         container.appUpdateChecker.launchDownloadedInstaller(file)
                                     },
@@ -444,6 +573,42 @@ fun main() {
                             ShortcutHelpDialog(
                                 isMacOs = environment.isMacOs,
                                 onDismiss = { showShortcutHelp = false },
+                            )
+                        }
+
+                        if (showIntegratedMacTitleBar) {
+                            WindowDraggableArea(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(MAC_TITLE_BAR_HEIGHT)
+                                    .align(Alignment.TopStart),
+                            )
+                        }
+
+                        if (showIntegratedWindowsTitleBar) {
+                            WindowsUnifiedTitleBar(
+                                windowIcon = windowIcon,
+                                isMaximized = windowState.placement == WindowPlacement.Maximized,
+                                isDarkTheme = effectiveDarkTheme,
+                                forceLightContent = isViewerActive && !isStartupUpdateActive && !isLocked,
+                                isLocked = isLocked || isStartupUpdateActive,
+                                onMinimize = { windowState.isMinimized = true },
+                                onToggleMaximize = ::toggleWindowsMaximize,
+                                onClose = ::closeApplication,
+                                onShortcut = { handleShortcut(it) },
+                                onToggleDarkLightTheme = ::toggleDarkLightTheme,
+                                onCheckUpdates = {
+                                    appScope.launch { container.appUpdateChecker.checkForUpdate(manual = true) }
+                                },
+                                modifier = Modifier.align(Alignment.TopStart),
+                            )
+                        }
+
+                        if (environment.isWindows && windowState.placement == WindowPlacement.Floating) {
+                            WindowsFloatingBorderAndResizeHandles(
+                                window = window,
+                                minWidthPx = MIN_WIDTH_PX,
+                                minHeightPx = MIN_HEIGHT_PX,
                             )
                         }
                     }

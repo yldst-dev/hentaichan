@@ -151,6 +151,64 @@ class AppUpdateCheckerTest {
         assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectApkUrl("https://github.com/example/app/releases/tag/v1.0.0"))
         assertTrue(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectDmgUrl("https://github.com/example/app/releases/download/v1.4.0/HentaiChan-v1.4.0.dmg"))
         assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectDmgUrl("https://github.com/example/app/releases/download/v1.4.0/app-release.apk"))
+        assertTrue(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectWindowsInstallerUrl("https://github.com/example/app/releases/download/v1.5.0/hentaichan-v1.5.0-windows-x64.msi"))
+        assertTrue(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectWindowsInstallerUrl("https://github.com/example/app/releases/download/v1.5.0/HentaiChan-Setup.exe?token=1"))
+        assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectWindowsInstallerUrl("https://github.com/example/app/releases/download/v1.5.0/hentaichan-v1.5.0-macos-arm64.dmg"))
+        assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.isDirectWindowsInstallerUrl("http://example.com/setup.msi"))
+
+        val multiPlatformPayload = """
+            {
+              "tag_name": "v1.6.0",
+              "html_url": "https://github.com/example/app/releases/tag/v1.6.0",
+              "assets": [
+                {"name": "hentaichan-v1.6.0-release.apk", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.0/hentaichan-v1.6.0-release.apk"},
+                {"name": "hentaichan-v1.6.0-macos-arm64.dmg", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.0/hentaichan-v1.6.0-macos-arm64.dmg"},
+                {"name": "hentaichan-v1.6.0-windows-x64.msi", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.0/hentaichan-v1.6.0-windows-x64.msi"}
+              ]
+            }
+        """.trimIndent()
+        val winRelease = UpdateFeedParser.parseRelease(multiPlatformPayload, preferredAssetExtension = ".msi").getOrThrow()
+        assertEquals("https://github.com/example/app/releases/download/v1.6.0/hentaichan-v1.6.0-windows-x64.msi", winRelease.downloadUrl)
+        val macRelease = UpdateFeedParser.parseRelease(multiPlatformPayload, preferredAssetExtension = ".dmg").getOrThrow()
+        assertEquals("https://github.com/example/app/releases/download/v1.6.0/hentaichan-v1.6.0-macos-arm64.dmg", macRelease.downloadUrl)
+
+        val exeFallbackPayload = """
+            {
+              "tag_name": "v1.6.1",
+              "html_url": "https://github.com/example/app/releases/tag/v1.6.1",
+              "assets": [
+                {"name": "hentaichan-v1.6.1-macos-x64.dmg", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-macos-x64.dmg"},
+                {"name": "hentaichan-v1.6.1-macos-arm64.dmg", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-macos-arm64.dmg"},
+                {"name": "hentaichan-v1.6.1-windows-x64.exe", "browser_download_url": "https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-windows-x64.exe"}
+              ]
+            }
+        """.trimIndent()
+        val winExeRelease = UpdateFeedParser.parseRelease(
+            rawJson = exeFallbackPayload,
+            preferredAssetExtensions = listOf(".msi", ".exe"),
+            preferredArchToken = "x64",
+        ).getOrThrow()
+        assertEquals("https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-windows-x64.exe", winExeRelease.downloadUrl)
+        val macArmRelease = UpdateFeedParser.parseRelease(
+            rawJson = exeFallbackPayload,
+            preferredAssetExtensions = listOf(".dmg"),
+            preferredArchToken = "arm64",
+        ).getOrThrow()
+        assertEquals("https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-macos-arm64.dmg", macArmRelease.downloadUrl)
+
+        val tempMsi = java.io.File.createTempFile("valid_msi_test", ".msi")
+        val tempExe = java.io.File.createTempFile("valid_exe_test", ".exe")
+        try {
+            tempMsi.writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()))
+            tempExe.writeBytes(byteArrayOf(0x4D, 0x5A, 0x90.toByte(), 0x00))
+            assertTrue(com.hentaichan.app.platform.UpdateInstallerUtils.hasValidMsiHeader(tempMsi))
+            assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.hasValidMsiHeader(tempExe))
+            assertTrue(com.hentaichan.app.platform.UpdateInstallerUtils.hasValidPeExeHeader(tempExe))
+            assertFalse(com.hentaichan.app.platform.UpdateInstallerUtils.hasValidPeExeHeader(tempMsi))
+        } finally {
+            tempMsi.delete()
+            tempExe.delete()
+        }
         assertEquals("1.2.3_.._evil", com.hentaichan.app.platform.UpdateInstallerUtils.sanitizeVersionForFilename("1.2.3/../evil"))
 
         val tempApk = java.io.File.createTempFile("valid_apk_test", ".apk")

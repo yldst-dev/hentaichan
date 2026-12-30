@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import io.github.vinceglb.filekit.FileKit
+import io.github.vinceglb.filekit.dialogs.FileKitDialogParent
+import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
 import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
@@ -15,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
+import java.awt.Window
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -108,8 +111,15 @@ private class DesktopSqliteCursor(
     override fun close() = stmt.close()
 }
 
-class DesktopPlatformFilePicker : PlatformFilePicker {
+class DesktopPlatformFilePicker(
+    private val windowProvider: () -> Window? = { null },
+) : PlatformFilePicker {
     private val pickerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun buildDialogSettings(): FileKitDialogSettings {
+        val parent = windowProvider()?.takeIf { it.isDisplayable }?.let(FileKitDialogParent::awt)
+        return FileKitDialogSettings(parent = parent)
+    }
 
     override fun pickFileToRead(
         mimeTypes: List<String>,
@@ -118,7 +128,12 @@ class DesktopPlatformFilePicker : PlatformFilePicker {
     ) {
         pickerScope.launch {
             val type = if (extensions.isEmpty()) FileKitType.File() else FileKitType.File(extensions)
-            val picked = runCatching { FileKit.openFilePicker(type = type) }.getOrNull()
+            val picked = runCatching {
+                FileKit.openFilePicker(
+                    type = type,
+                    dialogSettings = buildDialogSettings(),
+                )
+            }.getOrNull()
             val ref = picked?.file?.let { PlatformFileRef(it.absolutePath, it.name) }
             withContext(Dispatchers.Main) { onResult(ref) }
         }
@@ -132,7 +147,11 @@ class DesktopPlatformFilePicker : PlatformFilePicker {
         pickerScope.launch {
             val type = if (extensions.isEmpty()) FileKitType.File() else FileKitType.File(extensions)
             val picked = runCatching {
-                FileKit.openFilePicker(type = type, mode = FileKitMode.Multiple())
+                FileKit.openFilePicker(
+                    type = type,
+                    mode = FileKitMode.Multiple(),
+                    dialogSettings = buildDialogSettings(),
+                )
             }.getOrNull().orEmpty()
             val refs = picked.map { PlatformFileRef(it.file.absolutePath, it.file.name) }
             withContext(Dispatchers.Main) { onResult(refs) }
@@ -152,6 +171,7 @@ class DesktopPlatformFilePicker : PlatformFilePicker {
                 FileKit.openFileSaver(
                     suggestedName = baseName,
                     extension = cleanExt.ifBlank { null },
+                    dialogSettings = buildDialogSettings(),
                 )
             }.getOrNull()
             val resolvedFile = picked?.file?.let { raw ->
@@ -168,7 +188,9 @@ class DesktopPlatformFilePicker : PlatformFilePicker {
 
     override fun pickDirectory(onResult: (PlatformFileRef?) -> Unit) {
         pickerScope.launch {
-            val picked = runCatching { FileKit.openDirectoryPicker() }.getOrNull()
+            val picked = runCatching {
+                FileKit.openDirectoryPicker(dialogSettings = buildDialogSettings())
+            }.getOrNull()
             val ref = picked?.file?.let { PlatformFileRef(it.absolutePath, it.name) }
             withContext(Dispatchers.Main) { onResult(ref) }
         }

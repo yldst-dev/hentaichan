@@ -43,7 +43,7 @@ fun ShortcutHelpDialog(
                 "${mod}R 또는 F5" to "현재 목록 새로고침",
                 "${mod}Z" to "5초 삭제 되돌리기",
                 "좌클릭 드래그" to "목록 및 세로 뷰어 부드러운 스크롤",
-                "Esc" to "시트 닫기 · 전체 화면 해제 · 뒤로 가기",
+                (if (isMacOs) "Esc" else "Esc 또는 Alt+←") to "시트 닫기 · 전체 화면 해제 · 뒤로 가기",
                 "F1 또는 ?" to "단축키 안내 열기",
             ),
         ),
@@ -61,7 +61,7 @@ fun ShortcutHelpDialog(
                 "T / O(홀드)" to "AI 번역 토글 / 원본 엿보기",
                 "I 또는 Enter" to "상하단 뷰어 컨트롤 표시 토글",
                 "B / G / U" to "페이지 북마크 / 표시 설정 / 자동 스크롤",
-                "F 또는 ⌃⌘F" to "전체 화면 전환",
+                (if (isMacOs) "F 또는 ⌃⌘F" else "F 또는 F11") to "전체 화면 전환",
             ),
         ),
     )

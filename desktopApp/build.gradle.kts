@@ -1,3 +1,4 @@
+import org.gradle.internal.os.OperatingSystem
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -27,11 +28,9 @@ fun resolveUpdateFeedUrl(project: org.gradle.api.Project): String {
 
     val repoSlug = System.getenv("GITHUB_REPOSITORY")?.trim()?.takeIf { it.isNotEmpty() }
         ?: resolveGitHubSlugFromOrigin(project.rootDir)
-    return if (repoSlug.isNotEmpty()) {
-        "https://api.github.com/repos/$repoSlug/releases/latest"
-    } else {
-        ""
-    }
+        .takeIf { it.isNotEmpty() }
+        ?: "yldst-dev/hentaichan"
+    return "https://api.github.com/repos/$repoSlug/releases/latest"
 }
 
 val resolvedUpdateFeedUrl = resolveUpdateFeedUrl(project)
@@ -52,6 +51,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.filekit.dialogs)
 
     testImplementation(libs.junit)
 }
@@ -60,19 +60,36 @@ compose.desktop {
     application {
         mainClass = "com.hentaichan.desktop.MainKt"
 
+        val currentOs = OperatingSystem.current()
         val baseJvmArgs = mutableListOf(
-            "-Dhentaichan.appVersion=1.5.0",
-            "-Dhentaichan.appVersionCode=6",
-            "-Dskiko.renderApi=METAL",
+            "-Dhentaichan.appVersion=1.6.0",
+            "-Dhentaichan.appVersionCode=7",
             "-Dskiko.vsync.enabled=true",
-            "-Dskiko.buffering=TRIPLE",
-            "-Dskiko.rendering.macos.metalSynchronousLiveResize=true",
-            "-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=true",
             "-Dskiko.vsync.framelimit.fallback.enabled=false",
             "-Dskiko.swing.frame.pacing=true",
-            "-Dsun.java2d.metal=true",
             "-Dcompose.scrolling.smooth.enabled=true",
         )
+        if (currentOs.isMacOsX) {
+            baseJvmArgs.addAll(
+                listOf(
+                    "-Dskiko.renderApi=METAL",
+                    "-Dskiko.buffering=TRIPLE",
+                    "-Dskiko.rendering.macos.metalSynchronousLiveResize=true",
+                    "-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=true",
+                    "-Dsun.java2d.metal=true",
+                ),
+            )
+        } else if (currentOs.isWindows) {
+            baseJvmArgs.addAll(
+                listOf(
+                    "-Dskiko.renderApi=DIRECT3D",
+                    "-Dskiko.buffering=TRIPLE",
+                    "-Dskiko.rendering.windows.direct3DSynchronousLiveResize=true",
+                    "-Dskiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately=true",
+                    "-Dsun.java2d.d3d=true",
+                ),
+            )
+        }
         if (resolvedUpdateFeedUrl.isNotBlank()) {
             baseJvmArgs.add("-Dhentaichan.updateFeedUrl=$resolvedUpdateFeedUrl")
         }
@@ -83,9 +100,9 @@ compose.desktop {
         }
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg)
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "HentaiChan"
-            packageVersion = "1.5.0"
+            packageVersion = "1.6.0"
             description = "HentaiChan Desktop Manga Viewer"
             copyright = "HentaiChan"
 
@@ -97,7 +114,9 @@ compose.desktop {
                 "java.naming",
                 "java.net.http",
                 "java.sql",
+                "jdk.charsets",
                 "jdk.crypto.ec",
+                "jdk.localedata",
                 "jdk.unsupported",
             )
 
@@ -106,6 +125,15 @@ compose.desktop {
                 dockName = "HentaiChan"
                 iconFile.set(project.file("src/main/resources/icon.icns"))
                 appCategory = "public.app-category.entertainment"
+            }
+
+            windows {
+                iconFile.set(project.file("src/main/resources/icon.ico"))
+                menuGroup = "HentaiChan"
+                shortcut = true
+                perUserInstall = true
+                dirChooser = true
+                upgradeUuid = "9B7E4A6D-2C81-4E5F-A3D0-71F6E8C2B409"
             }
         }
     }

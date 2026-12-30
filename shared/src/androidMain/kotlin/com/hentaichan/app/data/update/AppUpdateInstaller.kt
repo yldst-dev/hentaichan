@@ -145,6 +145,14 @@ class AppUpdateInstaller(
         return context.packageManager.canRequestPackageInstalls()
     }
 
+    override fun refreshInstallPermission() {
+        val current = _installState.value as? UpdateInstallState.ReadyToInstall ?: return
+        val needsPermission = !canRequestPackageInstalls()
+        if (current.needsInstallPermission != needsPermission) {
+            _installState.value = current.copy(needsInstallPermission = needsPermission)
+        }
+    }
+
     fun openInstallPermissionSettings(activityContext: Context) {
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

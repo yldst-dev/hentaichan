@@ -8,6 +8,8 @@
 /shared/build
 /desktopApp/build
 *.dmg
+*.msi
+*.exe
 /captures
 .externalNativeBuild
 .cxx

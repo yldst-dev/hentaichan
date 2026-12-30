@@ -9,6 +9,7 @@ import com.hentaichan.app.data.local.AppDatabase
 import com.hentaichan.app.domain.model.ReaderOrientationLock
 import com.hentaichan.app.domain.translation.DeviceAcceleratorInfo
 import com.hentaichan.app.domain.translation.NpuSocFamily
+import java.awt.Color
 import java.awt.Desktop
 import java.awt.Image
 import java.awt.Toolkit
@@ -16,6 +17,7 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
+import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -55,8 +57,8 @@ internal fun resolveDesktopCacheDir(): File {
 }
 
 class DesktopPlatformEnvironment(
-    override val appVersionName: String = "1.4.0",
-    override val appVersionCode: Int = 5,
+    override val appVersionName: String = "1.6.0",
+    override val appVersionCode: Int = 7,
     override val updateFeedUrl: String = "",
     private val onBringToForeground: () -> Unit = {},
 ) : PlatformEnvironment {
@@ -69,6 +71,7 @@ class DesktopPlatformEnvironment(
 
     override val isDesktop: Boolean = true
     override val isMacOs: Boolean = osName.lowercase().contains("mac")
+    override val isWindows: Boolean = osName.lowercase().contains("win")
     override val supportsDynamicColor: Boolean = false
     override val supportsBiometricLock: Boolean = false
     override val supportsAppDisguise: Boolean = false
@@ -98,11 +101,18 @@ class DesktopPlatformEnvironment(
     }
 
     override fun openExternalUrl(url: String): Boolean = runCatching {
+        val trimmed = url.trim()
+        val uri = URI(trimmed)
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return@runCatching false
         if (isMacOs) {
-            ProcessBuilder("/usr/bin/open", url).start()
+            ProcessBuilder("/usr/bin/open", trimmed).start()
             true
         } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            Desktop.getDesktop().browse(URI(url))
+            Desktop.getDesktop().browse(uri)
+            true
+        } else if (isWindows && trimmed.none { it.isWhitespace() || it.isISOControl() }) {
+            ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", trimmed).start()
             true
         } else {
             false
@@ -122,11 +132,26 @@ class DesktopPlatformEnvironment(
 
     override fun copyImageToClipboard(pngBytes: ByteArray): Boolean = runCatching {
         if (pngBytes.isEmpty()) return@runCatching false
-        val image = ImageIO.read(ByteArrayInputStream(pngBytes)) ?: return@runCatching false
+        val decoded = ImageIO.read(ByteArrayInputStream(pngBytes)) ?: return@runCatching false
+        val image = toOpaqueRgbImage(decoded)
         val clipboard = Toolkit.getDefaultToolkit().systemClipboard
         clipboard.setContents(ImageClipboardTransferable(image), null)
         true
     }.getOrDefault(false)
+
+    private fun toOpaqueRgbImage(source: BufferedImage): BufferedImage {
+        if (source.type == BufferedImage.TYPE_INT_RGB) return source
+        val rgb = BufferedImage(source.width, source.height, BufferedImage.TYPE_INT_RGB)
+        val g = rgb.createGraphics()
+        try {
+            g.color = Color.WHITE
+            g.fillRect(0, 0, source.width, source.height)
+            g.drawImage(source, 0, 0, null)
+        } finally {
+            g.dispose()
+        }
+        return rgb
+    }
 
     override fun shareText(title: String, text: String): Boolean {
         copyToClipboard(title, text)
@@ -138,6 +163,21 @@ class DesktopPlatformEnvironment(
             if (isMacOs) {
                 ProcessBuilder("/usr/bin/open", "-R", file.absolutePath).start()
                 true
+            } else if (isWindows) {
+                val canonicalPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                val selected = runCatching {
+                    ProcessBuilder("explorer.exe", "/select,$canonicalPath").start()
+                    true
+                }.getOrDefault(false)
+                if (selected) {
+                    true
+                } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                    Desktop.getDesktop().open(file.parentFile ?: file)
+                    true
+                } else {
+                    copyToClipboard(title, file.absolutePath)
+                    false
+                }
             } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
                 Desktop.getDesktop().open(file.parentFile ?: file)
                 true
@@ -160,15 +200,20 @@ class DesktopPlatformEnvironment(
 
     override fun detectAcceleratorInfo(): DeviceAcceleratorInfo {
         val isArm = osArch.lowercase().contains("aarch64") || osArch.lowercase().contains("arm64")
-        return if (isMacOs && isArm) {
-            DeviceAcceleratorInfo(
+        return when {
+            isMacOs && isArm -> DeviceAcceleratorInfo(
                 socRaw = "Apple Silicon ($osArch)",
                 socFamily = NpuSocFamily.APPLE_SILICON,
                 hasDedicatedAotNpuModel = false,
                 recommendedLabel = "Apple CoreML · Metal · CPU",
             )
-        } else {
-            DeviceAcceleratorInfo(
+            isWindows -> DeviceAcceleratorInfo(
+                socRaw = "$osName ($osArch)",
+                socFamily = NpuSocFamily.DESKTOP_CPU,
+                hasDedicatedAotNpuModel = false,
+                recommendedLabel = "Windows Direct3D · CPU",
+            )
+            else -> DeviceAcceleratorInfo(
                 socRaw = "$osName ($osArch)",
                 socFamily = NpuSocFamily.DESKTOP_CPU,
                 hasDedicatedAotNpuModel = false,

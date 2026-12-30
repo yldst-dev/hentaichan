@@ -12,25 +12,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +38,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowMetricsCalculator
+import com.hentaichan.app.data.update.StartupUpdateState
 import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
@@ -58,23 +48,20 @@ import com.hentaichan.app.platform.LocalBiometricAuthenticator
 import com.hentaichan.app.platform.LocalPlatformFilePicker
 import com.hentaichan.app.platform.LocalShortcutDispatcher
 import com.hentaichan.app.platform.ShortcutDispatcher
-import com.hentaichan.app.platform.UpdateInstallState
 import com.hentaichan.app.platform.calculateAndroidFoldPosture
 import com.hentaichan.app.platform.createAndroidAppHaptics
 import com.hentaichan.app.platform.rememberAndroidPlatformFilePicker
 import com.hentaichan.app.presentation.common.FoldPostureCalculator
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
-import com.hentaichan.app.presentation.common.ShadowlessDefaults
-import com.hentaichan.app.presentation.common.formatByteSize
 import com.hentaichan.app.presentation.lock.AppLockOverlay
 import com.hentaichan.app.presentation.navigation.HentaiChanRootApp
-import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
+import com.hentaichan.app.presentation.update.AppUpdateDialog
+import com.hentaichan.app.presentation.update.StartupUpdateGate
 import com.hentaichan.app.presentation.viewer.VolumeKeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
 import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
@@ -111,6 +98,7 @@ class MainActivity : FragmentActivity() {
                 .collectAsStateWithLifecycle()
             val hapticsEnabled by settingsRepository.hapticsEnabled
                 .collectAsStateWithLifecycle(initialValue = true)
+            val startupUpdateState by appUpdateChecker.startupState.collectAsStateWithLifecycle()
             val availableUpdate by appUpdateChecker.availableUpdate.collectAsStateWithLifecycle()
             val updateInstallState by appUpdateChecker.installState.collectAsStateWithLifecycle()
             val isUnlocked by isUnlockedState.collectAsStateWithLifecycle()
@@ -156,7 +144,7 @@ class MainActivity : FragmentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                appUpdateChecker.checkForUpdate(manual = false)
+                appUpdateChecker.runStartupCheck()
             }
 
             LaunchedEffect(privacySettings.flagSecureEnabled, privacySettings.incognitoMode) {
@@ -183,31 +171,22 @@ class MainActivity : FragmentActivity() {
                         )
                         return@HentaiChanTheme
                     }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        HentaiChanRootApp(
-                            windowWidthSizeClass = windowWidthSizeClass,
-                            isPrivacyModeActive = privacySettings.incognitoMode,
-                            onTogglePrivacyMode = {
-                                val next = settingsRepository.toggleQuickPrivacyMode()
-                                applyFlagSecure(next || settingsRepository.privacySettings.value.flagSecureEnabled)
-                                appHaptics.toggle(next)
-                            },
-                            onTriggerPrivacyShield = {
-                                appHaptics.confirm()
-                                applyFlagSecure(true)
-                                if (privacySettings.isAppLockEnabled) {
-                                    isUnlockedState.value = false
-                                } else {
-                                    isPrivacyCurtainState.value = true
-                                }
-                            },
-                            loadInitialTabName = { settingsRepository.loadLastMainTab() },
-                            onPersistTabName = { tabName -> settingsRepository.setLastMainTab(tabName) },
-                            deepLinkGalleryId = deepLinkGalleryId,
-                            onDeepLinkConsumed = { pendingDeepLinkGalleryId.value = null },
-                        )
+                    fun startUpdateDownload(update: AppUpdateCheckResult.UpdateAvailable) {
+                        appHaptics.confirm()
+                        if (appUpdateChecker.updateInstaller.isDirectInstallerUrl(update.release.downloadUrl)) {
+                            appScope.launch {
+                                appUpdateChecker.downloadAndInstall(update.release)
+                            }
+                        } else {
+                            openVerifiedUpdateUrl(update.release.releasePageUrl)
+                            appUpdateChecker.dismissPrompt()
+                        }
+                    }
 
+                    Box(modifier = Modifier.fillMaxSize()) {
                         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
+                        val isStartupUpdateActive = startupUpdateState !is StartupUpdateState.Ready
+
                         if (isLocked) {
                             BackHandler(enabled = true) {
                                 finish()
@@ -230,27 +209,64 @@ class MainActivity : FragmentActivity() {
                                     isPrivacyCurtainState.value = false
                                 },
                             )
+                        } else if (isStartupUpdateActive) {
+                            StartupUpdateGate(
+                                startupState = startupUpdateState,
+                                installState = updateInstallState,
+                                installerLabel = appUpdateChecker.updateInstaller.installerLabel,
+                                onDownloadAndInstall = ::startUpdateDownload,
+                                onOpenInstallPermission = {
+                                    appHaptics.click()
+                                    appUpdateChecker.openInstallPermissionSettings()
+                                },
+                                onLaunchDownloaded = { apkFile ->
+                                    appHaptics.confirm()
+                                    appUpdateChecker.launchDownloadedInstaller(apkFile)
+                                },
+                                onSkip = { version ->
+                                    appHaptics.tick()
+                                    appScope.launch { appUpdateChecker.skipVersion(version) }
+                                },
+                                onContinueToApp = {
+                                    appHaptics.tick()
+                                    appUpdateChecker.dismissPrompt()
+                                },
+                            )
                         } else {
+                            HentaiChanRootApp(
+                                windowWidthSizeClass = windowWidthSizeClass,
+                                isPrivacyModeActive = privacySettings.incognitoMode,
+                                onTogglePrivacyMode = {
+                                    val next = settingsRepository.toggleQuickPrivacyMode()
+                                    applyFlagSecure(next || settingsRepository.privacySettings.value.flagSecureEnabled)
+                                    appHaptics.toggle(next)
+                                },
+                                onTriggerPrivacyShield = {
+                                    appHaptics.confirm()
+                                    applyFlagSecure(true)
+                                    if (privacySettings.isAppLockEnabled) {
+                                        isUnlockedState.value = false
+                                    } else {
+                                        isPrivacyCurtainState.value = true
+                                    }
+                                },
+                                loadInitialTabName = { settingsRepository.loadLastMainTab() },
+                                onPersistTabName = { tabName -> settingsRepository.setLastMainTab(tabName) },
+                                deepLinkGalleryId = deepLinkGalleryId,
+                                onDeepLinkConsumed = { pendingDeepLinkGalleryId.value = null },
+                            )
+
                             availableUpdate?.let { update ->
                                 AppUpdateDialog(
                                     update = update,
                                     installState = updateInstallState,
-                                    onDownloadAndInstall = {
-                                        appHaptics.confirm()
-                                        if (appUpdateChecker.updateInstaller.isDirectInstallerUrl(update.release.downloadUrl)) {
-                                            appScope.launch {
-                                                appUpdateChecker.downloadAndInstall(update.release)
-                                            }
-                                        } else {
-                                            openVerifiedUpdateUrl(update.release.releasePageUrl)
-                                            appUpdateChecker.dismissPrompt()
-                                        }
-                                    },
+                                    installerLabel = appUpdateChecker.updateInstaller.installerLabel,
+                                    onDownloadAndInstall = { startUpdateDownload(update) },
                                     onOpenInstallPermission = {
                                         appHaptics.click()
                                         appUpdateChecker.openInstallPermissionSettings()
                                     },
-                                    onLaunchDownloadedApk = { apkFile ->
+                                    onLaunchDownloaded = { apkFile ->
                                         appHaptics.confirm()
                                         appUpdateChecker.launchDownloadedInstaller(apkFile)
                                     },
@@ -289,6 +305,11 @@ class MainActivity : FragmentActivity() {
             }
         }
         backgroundedAtMillis = 0L
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appUpdateChecker.refreshInstallPermission()
     }
 
     override fun onStop() {
@@ -397,163 +418,4 @@ private fun QuickPrivacyCurtainOverlay(
             )
         }
     }
-}
-
-@Composable
-private fun AppUpdateDialog(
-    update: AppUpdateCheckResult.UpdateAvailable,
-    installState: UpdateInstallState,
-    onDownloadAndInstall: () -> Unit,
-    onOpenInstallPermission: () -> Unit,
-    onLaunchDownloadedApk: (File) -> Unit,
-    onSkip: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val isDownloading = installState is UpdateInstallState.Downloading
-    AlertDialog(
-        onDismissRequest = { if (!isDownloading) onDismiss() },
-        tonalElevation = 0.dp,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        title = { Text("새 업데이트가 있습니다") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = ExpressiveShapeTokens.Pill,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    ) {
-                        Text(
-                            text = "v${update.currentVersion}",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                    Text("→", style = MaterialTheme.typography.labelLarge)
-                    Surface(
-                        shape = ExpressiveShapeTokens.Pill,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            text = "v${update.release.versionName}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                if (update.release.releaseNotes.isNotBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = update.release.releaseNotes,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                when (installState) {
-                    is UpdateInstallState.Downloading -> {
-                        val progressText = if (installState.totalBytes > 0L) {
-                            "${formatByteSize(installState.downloadedBytes)} / ${formatByteSize(installState.totalBytes)}"
-                        } else {
-                            "${formatByteSize(installState.downloadedBytes)} 다운로드 중..."
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "릴리스 APK 다운로드 중 ($progressText)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            val fraction = installState.progressFraction
-                            if (fraction != null) {
-                                LinearProgressIndicator(
-                                    progress = { fraction },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                    is UpdateInstallState.ReadyToInstall -> {
-                        Text(
-                            text = if (installState.needsInstallPermission) {
-                                "다운로드가 완료되었습니다. '알 수 없는 앱 설치' 권한을 허용한 뒤 설치 버튼을 눌러 주세요."
-                            } else {
-                                "다운로드가 완료되었습니다. 설치 화면이 열리지 않으면 아래 버튼을 눌러 주세요."
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    is UpdateInstallState.Failed -> {
-                        Text(
-                            text = installState.message,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    UpdateInstallState.Idle -> Unit
-                }
-            }
-        },
-        confirmButton = {
-            when (installState) {
-                is UpdateInstallState.Downloading -> Unit
-                is UpdateInstallState.ReadyToInstall -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (installState.needsInstallPermission) {
-                            FilledTonalButton(
-                                onClick = onOpenInstallPermission,
-                                shape = ExpressiveShapeTokens.Pill,
-                                elevation = ShadowlessDefaults.buttonElevation(),
-                            ) {
-                                Text("권한 설정")
-                            }
-                        }
-                        Button(
-                            onClick = { onLaunchDownloadedApk(installState.installerFile) },
-                            shape = ExpressiveShapeTokens.Pill,
-                            elevation = ShadowlessDefaults.buttonElevation(),
-                        ) {
-                            Text("설치하기")
-                        }
-                    }
-                }
-                is UpdateInstallState.Failed -> {
-                    Button(
-                        onClick = onDownloadAndInstall,
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                    ) {
-                        Text("다시 시도")
-                    }
-                }
-                UpdateInstallState.Idle -> {
-                    Button(
-                        onClick = onDownloadAndInstall,
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                    ) {
-                        Text("다운로드 및 설치")
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            if (!isDownloading) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onSkip) { Text("이 버전 건너뛰기") }
-                    TextButton(onClick = onDismiss) { Text("나중에") }
-                }
-            }
-        },
-    )
 }

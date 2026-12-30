@@ -139,6 +139,15 @@ object UpdateFeedParser {
     fun parseRelease(
         rawJson: String,
         preferredAssetExtension: String = ".apk",
+    ): Result<AppUpdateRelease> = parseRelease(
+        rawJson = rawJson,
+        preferredAssetExtensions = listOf(preferredAssetExtension),
+    )
+
+    fun parseRelease(
+        rawJson: String,
+        preferredAssetExtensions: List<String>,
+        preferredArchToken: String? = null,
     ): Result<AppUpdateRelease> = runCatching {
         val dto = json.decodeFromString(UpdateFeedPayloadDto.serializer(), rawJson)
         require(!dto.draft) { "초안 릴리스는 설치 대상으로 사용할 수 없습니다." }
@@ -148,13 +157,32 @@ object UpdateFeedParser {
             .firstOrNull { it.isNotEmpty() }
             ?: error("버전 정보를 찾을 수 없습니다.")
 
-        val preferredAssetUrl = dto.assets
-            .firstOrNull { it.name.endsWith(preferredAssetExtension, ignoreCase = true) && it.browserDownloadUrl.isNotBlank() }
-            ?.browserDownloadUrl
+        val normalizedExts = preferredAssetExtensions
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf(".apk") }
+        val archToken = preferredArchToken?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
+        var preferredAssetUrl: String? = null
+        for (ext in normalizedExts) {
+            val matches = dto.assets.filter {
+                it.name.endsWith(ext, ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+            }
+            if (matches.isNotEmpty()) {
+                preferredAssetUrl = if (archToken != null) {
+                    matches.firstOrNull { it.name.lowercase().contains(archToken) }?.browserDownloadUrl
+                        ?: matches.first().browserDownloadUrl
+                } else {
+                    matches.first().browserDownloadUrl
+                }
+                break
+            }
+        }
+
+        val allowsApkField = normalizedExts.any { it.equals(".apk", ignoreCase = true) }
         val candidateDownloadUrl = listOfNotNull(
             dto.downloadUrl,
-            if (preferredAssetExtension.equals(".apk", ignoreCase = true)) dto.apkUrl else null,
+            if (allowsApkField) dto.apkUrl else null,
             preferredAssetUrl,
             dto.releasePageUrl,
             dto.htmlUrl,

@@ -27,11 +27,9 @@ fun resolveUpdateFeedUrl(project: org.gradle.api.Project): String {
 
     val repoSlug = System.getenv("GITHUB_REPOSITORY")?.trim()?.takeIf { it.isNotEmpty() }
         ?: resolveGitHubSlugFromOrigin(project.rootDir)
-    return if (repoSlug.isNotEmpty()) {
-        "https://api.github.com/repos/$repoSlug/releases/latest"
-    } else {
-        ""
-    }
+        .takeIf { it.isNotEmpty() }
+        ?: "yldst-dev/hentaichan"
+    return "https://api.github.com/repos/$repoSlug/releases/latest"
 }
 
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -67,8 +65,8 @@ android {
         applicationId = "com.hentaichan.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 7
+        versionName = "1.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val updateFeedUrl = resolveUpdateFeedUrl(project)
             .replace("\\", "\\\\")

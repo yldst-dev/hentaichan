@@ -57,6 +57,7 @@ class AndroidPlatformEnvironment(
     override val appCacheDir: File get() = appContext.cacheDir
     override val isDesktop: Boolean = false
     override val isMacOs: Boolean = false
+    override val isWindows: Boolean = false
     override val supportsDynamicColor: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     override val supportsBiometricLock: Boolean = true
     override val supportsAppDisguise: Boolean = true

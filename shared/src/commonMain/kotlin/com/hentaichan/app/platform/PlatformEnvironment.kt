@@ -16,6 +16,7 @@ interface PlatformEnvironment {
     val updateFeedUrl: String
     val isDesktop: Boolean
     val isMacOs: Boolean
+    val isWindows: Boolean
     val supportsDynamicColor: Boolean
     val supportsBiometricLock: Boolean
     val supportsAppDisguise: Boolean

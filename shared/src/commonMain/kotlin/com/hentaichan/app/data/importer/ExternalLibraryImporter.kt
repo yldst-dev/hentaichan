@@ -349,16 +349,17 @@ class ExternalLibraryImporter(
                         val entry = zip.nextEntry ?: break
                         try {
                             if (!entry.isDirectory) {
-                                val baseName = entry.name.substringAfterLast('/')
+                                val normalizedName = entry.name.replace('\\', '/')
+                                val baseName = normalizedName.substringAfterLast('/')
                                 if (baseName.equals("ComicInfo.xml", ignoreCase = true)) {
                                     val xmlBytes = readBoundedBytes(zip, 256 * 1024)
                                     parsedComicInfo = ComicInfoParser.parse(xmlBytes.toString(Charsets.UTF_8))
-                                } else if (ExternalBookmarkParser.isSupportedImageName(entry.name)) {
-                                    val ext = ExternalBookmarkParser.imageExtensionOf(entry.name)
+                                } else if (ExternalBookmarkParser.isSupportedImageName(normalizedName)) {
+                                    val ext = ExternalBookmarkParser.imageExtensionOf(normalizedName)
                                     val staged = File(stagingDir, "raw_${seq++}.$ext")
                                     val copied = copyBounded(zip, staged, MAX_SINGLE_IMAGE_BYTES)
                                     if (copied > 0L) {
-                                        extractedEntries.add(entry.name to staged)
+                                        extractedEntries.add(normalizedName to staged)
                                     } else {
                                         staged.delete()
                                     }

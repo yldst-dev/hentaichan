@@ -2,8 +2,12 @@ package com.hentaichan.app.presentation.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,8 +69,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -101,7 +110,35 @@ private enum class TopDestination(
 private const val ROUTE_MAIN = "main"
 private const val ROUTE_DETAIL = "detail/{galleryId}"
 private const val ROUTE_VIEWER = "viewer/{galleryId}?startPage={startPage}"
-private const val BACK_TRANSITION_DURATION_MS = 280
+private const val BACK_TRANSITION_DURATION_MS = 300
+private val EMPHASIZED_SLIDE_EASING = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+internal object SplitPaneSlideMath {
+    const val RIGHT_PANE_FRACTION: Float = 0.46f
+
+    data class FrameLayout(
+        val leftWidth: Int,
+        val rightFullWidth: Int,
+        val rightOffsetX: Int,
+    )
+
+    fun compute(
+        totalWidth: Int,
+        progress: Float,
+        rightFraction: Float = RIGHT_PANE_FRACTION,
+    ): FrameLayout {
+        val safeTotal = totalWidth.coerceAtLeast(0)
+        val clampedProgress = progress.coerceIn(0f, 1f)
+        val rightFull = (safeTotal * rightFraction).roundToInt().coerceIn(0, safeTotal)
+        val occupiedRight = (rightFull * clampedProgress).roundToInt().coerceIn(0, rightFull)
+        val leftWidth = (safeTotal - occupiedRight).coerceAtLeast(0)
+        return FrameLayout(
+            leftWidth = leftWidth,
+            rightFullWidth = rightFull,
+            rightOffsetX = leftWidth,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -192,7 +229,16 @@ fun HentaiChanRootApp(
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            composable(ROUTE_MAIN) {
+            composable(
+                route = ROUTE_MAIN,
+                exitTransition = {
+                    if (targetState.destination.route == ROUTE_DETAIL) {
+                        forwardParallaxExitTransition(easing = EMPHASIZED_SLIDE_EASING)
+                    } else {
+                        fadeOut()
+                    }
+                },
+            ) {
                 EnsureSystemBarsVisible()
                 MainTabShell(
                     windowWidthSizeClass = windowWidthSizeClass,
@@ -213,6 +259,22 @@ fun HentaiChanRootApp(
             composable(
                 route = ROUTE_DETAIL,
                 arguments = listOf(navArgument("galleryId") { type = NavType.LongType }),
+                enterTransition = {
+                    rightSlideEnterTransition(easing = EMPHASIZED_SLIDE_EASING)
+                },
+                exitTransition = {
+                    if (targetState.destination.route == ROUTE_DETAIL) {
+                        forwardParallaxExitTransition(easing = EMPHASIZED_SLIDE_EASING)
+                    } else {
+                        fadeOut()
+                    }
+                },
+                popEnterTransition = {
+                    backPopEnterTransition(fromRight = false, easing = EMPHASIZED_SLIDE_EASING)
+                },
+                popExitTransition = {
+                    backPopExitTransition(toLeft = false, easing = EMPHASIZED_SLIDE_EASING)
+                },
             ) {
                 EnsureSystemBarsVisible()
                 DetailScreen(
@@ -424,62 +486,88 @@ private fun MainTabShell(
                 when (selectedTab) {
                     TopDestination.EXPLORE -> {
                         val activeDetailId = if (foldPosture.supportsTwoPane) selectedExploreGalleryId else null
-                        val showInlineDetailPane = activeDetailId != null
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            ExploreScreen(
-                                windowWidthSizeClass = windowWidthSizeClass,
-                                isSplitPaneActive = showInlineDetailPane,
-                                isPrivacyModeActive = isPrivacyModeActive,
-                                onTogglePrivacyMode = onTogglePrivacyMode,
-                                onTriggerPrivacyShield = onTriggerPrivacyShield,
-                                onGalleryClick = { galleryId ->
-                                    if (foldPosture.supportsTwoPane) {
-                                        onSelectExploreGallery(galleryId)
-                                    } else {
-                                        onOpenDetail(galleryId)
-                                    }
-                                },
-                                onReturnToGallery = { galleryId ->
-                                    if (foldPosture.supportsTwoPane) {
-                                        onSelectExploreGallery(galleryId)
-                                    } else {
-                                        onOpenDetail(galleryId)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(if (showInlineDetailPane) 0.54f else 1f)
-                                    .fillMaxHeight(),
-                            )
-
-                            if (activeDetailId != null) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(0.46f)
-                                        .fillMaxHeight(),
-                                ) {
-                                    val hingeGap = foldPosture.hingeWidthDp.coerceAtLeast(0f)
-                                    if (hingeGap > 1f) {
-                                        Spacer(Modifier.width(hingeGap.dp))
-                                    } else {
-                                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(),
-                                    ) {
-                                        DetailScreen(
-                                            galleryIdOverride = activeDetailId,
-                                            isEmbeddedPane = true,
-                                            onBack = { onSelectExploreGallery(null) },
-                                            onOpenReader = onOpenReader,
-                                            onOpenGallery = { newerId -> onSelectExploreGallery(newerId) },
-                                            onNavigateToExplore = { onSelectExploreGallery(null) },
-                                        )
-                                    }
-                                }
+                        var retainedDetailId by remember { mutableStateOf(activeDetailId) }
+                        if (activeDetailId != null) {
+                            retainedDetailId = activeDetailId
+                        }
+                        val detailProgress by animateFloatAsState(
+                            targetValue = if (activeDetailId != null) 1f else 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 380f,
+                                visibilityThreshold = 0.001f,
+                            ),
+                            label = "exploreDetailPaneSlide",
+                        )
+                        LaunchedEffect(activeDetailId, detailProgress) {
+                            if (activeDetailId == null && detailProgress <= 0.001f) {
+                                retainedDetailId = null
                             }
                         }
+                        val renderedDetailId = activeDetailId ?: retainedDetailId
+                        val showInlineDetailPane = activeDetailId != null
+
+                        AnimatedRightDetailSplitLayout(
+                            progress = detailProgress,
+                            modifier = Modifier.fillMaxSize(),
+                            primaryContent = {
+                                ExploreScreen(
+                                    windowWidthSizeClass = windowWidthSizeClass,
+                                    isSplitPaneActive = showInlineDetailPane,
+                                    isPrivacyModeActive = isPrivacyModeActive,
+                                    onTogglePrivacyMode = onTogglePrivacyMode,
+                                    onTriggerPrivacyShield = onTriggerPrivacyShield,
+                                    onGalleryClick = { galleryId ->
+                                        if (foldPosture.supportsTwoPane) {
+                                            onSelectExploreGallery(galleryId)
+                                        } else {
+                                            onOpenDetail(galleryId)
+                                        }
+                                    },
+                                    onReturnToGallery = { galleryId ->
+                                        if (foldPosture.supportsTwoPane) {
+                                            onSelectExploreGallery(galleryId)
+                                        } else {
+                                            onOpenDetail(galleryId)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            },
+                            detailContent = if (renderedDetailId != null && (activeDetailId != null || detailProgress > 0.001f)) {
+                                {
+                                    val hingeGap = foldPosture.hingeWidthDp.coerceAtLeast(0f)
+                                    val panelAlpha = (detailProgress / 0.16f).coerceIn(0f, 1f)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = panelAlpha },
+                                    ) {
+                                        if (hingeGap > 1f) {
+                                            Spacer(Modifier.width(hingeGap.dp))
+                                        } else {
+                                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                        ) {
+                                            DetailScreen(
+                                                galleryIdOverride = renderedDetailId,
+                                                isEmbeddedPane = true,
+                                                onBack = { onSelectExploreGallery(null) },
+                                                onOpenReader = onOpenReader,
+                                                onOpenGallery = { newerId -> onSelectExploreGallery(newerId) },
+                                                onNavigateToExplore = { onSelectExploreGallery(null) },
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
                     }
 
                     TopDestination.LIBRARY -> {
@@ -558,6 +646,64 @@ private fun MainTabShell(
     }
 }
 
+@Composable
+private fun AnimatedRightDetailSplitLayout(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    primaryContent: @Composable () -> Unit,
+    detailContent: (@Composable () -> Unit)?,
+) {
+    Layout(
+        content = {
+            primaryContent()
+            if (detailContent != null) {
+                detailContent()
+            }
+        },
+        modifier = modifier.clipToBounds(),
+    ) { measurables, constraints ->
+        val totalWidth = constraints.maxWidth
+        val totalHeight = constraints.maxHeight
+        val frame = SplitPaneSlideMath.compute(totalWidth, progress)
+
+        val primaryPlaceable = measurables[0].measure(
+            Constraints.fixed(frame.leftWidth, totalHeight),
+        )
+        val detailPlaceable = measurables.getOrNull(1)?.measure(
+            Constraints.fixed(frame.rightFullWidth, totalHeight),
+        )
+
+        layout(totalWidth, totalHeight) {
+            primaryPlaceable.placeRelative(0, 0)
+            detailPlaceable?.placeRelative(frame.rightOffsetX, 0)
+        }
+    }
+}
+
+private fun rightSlideEnterTransition(
+    easing: Easing,
+): EnterTransition {
+    return slideInHorizontally(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        initialOffsetX = { fullWidth -> fullWidth },
+    ) + fadeIn(
+        animationSpec = tween(durationMillis = 220, easing = easing),
+        initialAlpha = 0.85f,
+    )
+}
+
+private fun forwardParallaxExitTransition(
+    easing: Easing,
+): ExitTransition {
+    return slideOutHorizontally(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        targetOffsetX = { fullWidth -> -(fullWidth / 4) },
+    ) + fadeOut(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        targetAlpha = 0.88f,
+    )
+}
+
 private fun backPopEnterTransition(
     fromRight: Boolean,
     easing: Easing,
@@ -580,6 +726,9 @@ private fun backPopExitTransition(
     return slideOutHorizontally(
         animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
         targetOffsetX = { fullWidth -> direction * fullWidth },
+    ) + fadeOut(
+        animationSpec = tween(durationMillis = BACK_TRANSITION_DURATION_MS, easing = easing),
+        targetAlpha = 0.85f,
     )
 }
 

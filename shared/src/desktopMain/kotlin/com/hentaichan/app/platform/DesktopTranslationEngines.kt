@@ -351,7 +351,7 @@ private class DesktopLiteRtLmTranslationEngine(
         threads: Int,
     ): String = withContext(Dispatchers.IO) {
         if (modelPath.lowercase().endsWith(".gguf")) {
-            error("macOS 1차 버전에서는 .litertlm 로컬 모델과 비전 API 번역을 지원합니다.")
+            error("데스크톱 버전에서는 .litertlm 로컬 모델과 비전 API 번역을 지원합니다.")
         }
         mutex.withLock {
             if (pendingRelease.getAndSet(false)) closeResourcesLocked()
@@ -374,7 +374,7 @@ private class DesktopLiteRtLmTranslationEngine(
         onPartialText: (String) -> Unit,
     ): LlmTranslationOutput = withContext(Dispatchers.IO) {
         if (modelPath.lowercase().endsWith(".gguf")) {
-            error("macOS 1차 버전에서는 .litertlm 로컬 모델과 비전 API 번역을 지원합니다.")
+            error("데스크톱 버전에서는 .litertlm 로컬 모델과 비전 API 번역을 지원합니다.")
         }
         mutex.withLock {
             if (pendingRelease.getAndSet(false)) closeResourcesLocked()
@@ -465,13 +465,14 @@ private class DesktopLiteRtLmTranslationEngine(
         closeResourcesLocked()
 
         val cacheDir = File(environment.appCacheDir, "litert_cache").apply { if (!exists()) mkdirs() }
+        val gpuLabel = if (environment.isMacOs) "GPU (LiteRT-LM Metal)" else "GPU (LiteRT-LM)"
         val candidates: List<Pair<Backend, String>> = when (accelerationMode) {
             HardwareAccelerationMode.CPU -> listOf(Backend.CPU() to "CPU (LiteRT-LM)")
             HardwareAccelerationMode.GPU,
             HardwareAccelerationMode.NPU,
             HardwareAccelerationMode.AUTO,
             -> listOf(
-                Backend.GPU() to "GPU (LiteRT-LM Metal)",
+                Backend.GPU() to gpuLabel,
                 Backend.CPU() to "CPU (LiteRT-LM)",
             )
         }

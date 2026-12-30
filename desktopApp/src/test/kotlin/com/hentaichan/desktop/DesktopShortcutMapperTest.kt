@@ -15,6 +15,7 @@ class DesktopShortcutMapperTest {
         shift: Boolean = false,
         ctrl: Boolean = false,
         meta: Boolean = false,
+        alt: Boolean = false,
     ) = KeyInput(
         key = key,
         isKeyDown = true,
@@ -23,6 +24,7 @@ class DesktopShortcutMapperTest {
         isShift = shift,
         isCtrl = ctrl,
         isMeta = meta,
+        isAlt = alt,
     )
 
     private fun up(key: Key) = KeyInput(
@@ -118,6 +120,21 @@ class DesktopShortcutMapperTest {
         assertEquals(
             AppShortcutEvent.NavigateBack,
             DesktopShortcutMapper.map(down(Key.Escape), isViewerActive = false, isTextInputFocused = false, isOverlayBlocking = true),
+        )
+    }
+
+    @Test
+    fun supportsWindowsAltLeftBackAndF11Fullscreen() {
+        assertEquals(
+            AppShortcutEvent.NavigateBack,
+            DesktopShortcutMapper.map(down(Key.DirectionLeft, alt = true), isViewerActive = false, isTextInputFocused = false, isOverlayBlocking = false),
+        )
+        assertNull(
+            DesktopShortcutMapper.map(down(Key.DirectionLeft, alt = true), isViewerActive = false, isTextInputFocused = true, isOverlayBlocking = false),
+        )
+        assertEquals(
+            AppShortcutEvent.ToggleFullscreen,
+            DesktopShortcutMapper.map(down(Key.F11), isViewerActive = false, isTextInputFocused = false, isOverlayBlocking = false),
         )
     }
 }
