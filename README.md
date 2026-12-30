@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="../../releases/latest"><strong>최신 릴리스 다운로드 (Android APK · macOS DMG · Windows MSI)</strong></a>
+  <a href="../../releases/latest"><strong>최신 릴리스 다운로드 (Android APK · macOS DMG · Windows Setup EXE)</strong></a>
   &nbsp;&middot;&nbsp;
   <a href=".github/workflows/ci.yml">CI 워크플로</a>
   &nbsp;&middot;&nbsp;
@@ -43,13 +43,13 @@
 | **고성능 뷰어 및 데스크톱 조작** | `Coil 3` 기반 우→좌·좌→우·세로 스크롤·양면 보기(표지 오프셋 + EXIF `orientation` 보정), 여백 자동 자르기, 자동 스크롤, 색상 필터, 페이지 북마크, 전 플랫폼 우측 상세 패널 스프링 슬라이드 전환, Android 폴더블 2패널·힌지 여백·테이블탑 덱, 데스크톱 프레임 동기화 부드러운 휠 스크롤, 마우스 좌클릭 드래그 관성 스크롤, 키보드 단축키 및 뷰어 현재 화면 캡처(여백 자동 제거)·클립보드 복사·저장·URL 공유 |
 | **만화 자동 번역 파이프라인** | `ONNX Runtime` RT-DETR 말풍선 감지(Android NNAPI / macOS CoreML / Windows CPU) + `CharSpot` OCR + 로컬 LLM(`LiteRT-LM` `.litertlm`, Android `llama-android` `.gguf`) 및 내장 OpenAI Codex OAuth 게이트웨이 / OpenRouter / 외부 비전 API 지원, 작품별 용어집, 말풍선 개별 편집·재번역, 타원형 소프트 마스크 오버레이 및 번역본 CBZ 내보내기 |
 | **라이브러리 · 동기화 · 외부 가져오기** | 커스텀 폴더별 북마크, 이어보기 읽기 기록, 오프라인 백그라운드 다운로드, 4개 탭 다중 선택 및 5초 삭제 되돌리기, WebDAV 양방향 병합 동기화, AES-256 암호화 JSON 백업/복원, Mihon·Tachiyomi·Violet·EhViewer 북마크 및 로컬 폴더·CBZ/ZIP 가져오기 |
-| **보안 · 프라이버시 · 자동 업데이트** | Android Keystore / macOS Keychain / Windows DPAPI 기반 `SecretBox` AES-GCM 암호화, PBKDF2 PIN 잠금, Android 전용 시크릿 모드·`FLAG_SECURE`·생체 인증·계산기 위장, PC 레일 하단 기록·캐시 일괄 삭제, 앱 실행 시 최우선 GitHub Releases 자동 확인 및 플랫폼별 원클릭 셀프 업데이트(`.apk` / `.dmg` / `.msi`) |
+| **보안 · 프라이버시 · 자동 업데이트** | Android Keystore / macOS Keychain / Windows DPAPI 기반 `SecretBox` AES-GCM 암호화, PBKDF2 PIN 잠금, Android 전용 시크릿 모드·`FLAG_SECURE`·생체 인증·계산기 위장, PC 레일 하단 기록·캐시 일괄 삭제, 앱 실행 시 최우선 GitHub Releases 자동 확인 및 플랫폼별 원클릭 셀프 업데이트(`.apk` / `.dmg` / `.exe`) |
 
 ---
 
 ## macOS · Windows 데스크톱 UX 및 단축키
 
-데스크톱 앱은 macOS(`.app` / `.dmg`)와 Windows(`.msi`)용 독립 실행 패키지로 빌드되며 동일한 핵심 기능과 OS별 네이티브 통합 UI를 제공합니다.
+데스크톱 앱은 macOS 커스텀 Retina 설치 이미지(`.dmg`)와 Windows 전용 Material 3 무테두리 설치기(`.exe`)로 배포되며 동일한 핵심 기능과 OS별 네이티브 통합 UI를 제공합니다.
 
 - **OS 통합 타이틀바**: macOS는 `fullWindowContent` 투명 신호등 타이틀바로, Windows는 앱 테마(라이트·다크·AMOLED) 및 뷰어 대비에 맞춰 자동 동기화되는 36dp 무테두리 통합 타이틀바, Fluent 창 제어 버튼, 8방향 크기 조절, DWM 둥근 모서리로 상단 바와 하나의 면을 이룹니다.
 - **고주사율 렌더링 안정화**: macOS는 Metal 삼중 버퍼링과 `metalSynchronousLiveResize`, Windows는 Direct3D 삼중 버퍼링과 `direct3DSynchronousLiveResize`·VSync 프레임 페이싱을 적용해 60Hz/120Hz/144Hz+ 고주사율 모니터에서 깜빡임 없이 부드럽게 동작합니다.
@@ -129,13 +129,13 @@ hentaichan/
 ## 설치 및 빌드
 
 ### Windows 릴리스 설치
-1. [GitHub Releases](../../releases/latest)에서 `hentaichan-v*-windows-x64.msi`를 다운로드해 실행합니다.
-2. 사용자 단위 설치(`perUserInstall`)로 관리자 권한 없이 설치되며, 시작 메뉴와 바탕화면에 `HentaiChan` 바로가기가 생성됩니다.
+1. [GitHub Releases](../../releases/latest)에서 `hentaichan-v*-windows-x64-setup.exe`를 다운로드해 실행합니다.
+2. Windows 다크·라이트 테마에 자동 반응하는 전용 Material 3 설치창이 열리며, 관리자 권한 없이 현재 계정에 설치되고 시작 메뉴·바탕화면 바로가기와 앱 제거 항목이 함께 등록됩니다.
 3. 이후 새 버전이 출시되면 앱 실행 시 자동으로 확인하고 원클릭으로 인플레이스 업그레이드 및 재실행을 수행합니다.
 
 ### macOS 릴리스 설치
-1. [GitHub Releases](../../releases/latest)에서 `hentaichan-v*-macos-arm64.dmg`를 다운로드해 마운트합니다.
-2. `HentaiChan.app`을 `Applications` 폴더로 복사합니다.
+1. [GitHub Releases](../../releases/latest)에서 `hentaichan-v*-macos-arm64.dmg`를 다운로드해 엽니다.
+2. 커스텀 Retina 설치창에서 `HentaiChan.app`을 오른쪽 `Applications` 폴더로 끌어다 놓아 설치합니다.
 3. 로컬 임시 서명 빌드 특성상 최초 실행 시 macOS Gatekeeper 차단이 표시되면 앱을 우클릭해 `열기`를 선택하거나 터미널에서 아래 명령으로 격리 속성을 해제합니다.
 
 ```bash
@@ -143,7 +143,9 @@ xattr -dr com.apple.quarantine /Applications/HentaiChan.app
 ```
 
 ### 로컬 개발 및 빌드 요구 사항
-- JDK 21 (`jpackage` 포함, Windows MSI 패키징 시 WiX Toolset 필요)
+- JDK 21 (`jpackage` 포함)
+- macOS 커스텀 DMG 패키징: Python 3 (`dmgbuild`, `Pillow`)
+- Windows 커스텀 설치기 패키징: .NET 8 SDK (`.NET Framework 4.8` WPF 타겟)
 - Android SDK (`compileSdk 37.1`, `targetSdk 36`, `minSdk 26`)
 
 ### 테스트 및 검증
@@ -151,15 +153,20 @@ xattr -dr com.apple.quarantine /Applications/HentaiChan.app
 ./gradlew :shared:desktopTest :desktopApp:test :app:lintDebug :app:assembleDebug
 ```
 
-### 데스크톱 앱 실행 및 패키징
+### 데스크톱 앱 실행 및 커스텀 설치기 패키징
 ```bash
 ./gradlew :desktopApp:run
-./gradlew :desktopApp:createReleaseDistributable :desktopApp:packageReleaseDmg
+./gradlew :desktopApp:createReleaseDistributable
+./packaging/macos/build_styled_dmg.sh
 ```
 
-Windows 환경에서 MSI 설치 파일 생성:
+Windows 환경에서 커스텀 설치기(`setup.exe`) 생성:
 ```powershell
-.\gradlew.bat :desktopApp:createReleaseDistributable :desktopApp:packageReleaseMsi
+.\gradlew.bat :desktopApp:createReleaseDistributable
+.\packaging\windows\pack_windows_installer.ps1 `
+  -AppImageDir "desktopApp\build\compose\binaries\main-release\app\HentaiChan" `
+  -OutExe "HentaiChan-setup.exe" `
+  -Version "1.7.0"
 ```
 
 ### 서명된 Android 릴리스 APK 빌드
@@ -177,11 +184,11 @@ keyPassword=YOUR_KEY_PASSWORD
 ```
 
 ### GitHub Actions 자동 릴리스
-저장소 시크릿(`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`)이 구성된 상태에서 태그를 푸시하면 Ubuntu에서 서명된 Android APK를, macOS에서 DMG를, Windows에서 MSI 설치 파일을 병렬 빌드해 GitHub Release에 함께 게시합니다.
+저장소 시크릿(`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`)이 구성된 상태에서 태그를 푸시하면 Ubuntu에서 서명된 Android APK를, macOS에서 커스텀 Retina DMG를, Windows에서 커스텀 Material 3 Setup EXE를 병렬 빌드해 GitHub Release에 함께 게시합니다.
 
 ```bash
-git tag v1.6.0
-git push origin v1.6.0
+git tag v1.7.0
+git push origin v1.7.0
 ```
 
 ---

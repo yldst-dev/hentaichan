@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>HentaiChanInstaller</AssemblyName>
+    <RootNamespace>HentaiChanInstaller</RootNamespace>
+    <ApplicationIcon>..\..\..\desktopApp\src\main\resources\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <Version Condition="'$(InstallerVersion)' != ''">$(InstallerVersion)</Version>
+    <Version Condition="'$(InstallerVersion)' == ''">1.7.0</Version>
+    <Product>HentaiChan</Product>
+    <Company>HentaiChan</Company>
+    <AssemblyTitle>HentaiChan Installer</AssemblyTitle>
+    <FileDescription>HentaiChan Windows Installer</FileDescription>
+    <StartupObject>HentaiChanInstaller.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="InstallerEngine.cs" />
+    <Compile Include="InstallerWindow.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\desktopApp\src\main\resources\icon.png">
+      <LogicalName>HentaiChanInstaller.icon.png</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

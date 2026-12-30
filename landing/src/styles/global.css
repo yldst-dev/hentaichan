@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+:root {
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #eaddff;
+  --md-on-primary-container: #21005d;
+  --md-secondary: #7d5260;
+  --md-secondary-container: #ffd8e4;
+  --md-on-secondary-container: #31111d;
+  --md-surface: #fef7ff;
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f7f2fa;
+  --md-surface-container: #f3edf7;
+  --md-surface-container-high: #ece6f0;
+  --md-surface-container-highest: #e6e0e9;
+  --md-outline: #79747e;
+  --md-outline-variant: #cac4d0;
+  --md-scrim: rgba(20, 18, 24, 0.44);
+  --text-heading: clamp(1.75rem, 2.8vw, 2.375rem);
+  --text-body: 1.0625rem;
+  --text-small: 0.875rem;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--md-surface);
+  color: var(--md-on-surface);
+}
+
+body {
+  margin: 0;
+  font-family:
+    "Pretendard Variable",
+    "Pretendard",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Apple SD Gothic Neo",
+    sans-serif;
+  font-size: var(--text-body);
+  line-height: 1.6;
+  background-color: var(--md-surface);
+  color: var(--md-on-surface);
+  font-variant-numeric: proportional-nums;
+  font-feature-settings: "pnum" on, "kern" on;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition:
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.hero-display {
+  font-size: clamp(2.5rem, 5.8vw, 4.75rem);
+  line-height: 1.06;
+  letter-spacing: -0.032em;
+}
+
+.section-heading {
+  font-size: var(--text-heading);
+  line-height: 1.18;
+}
+
+.body-copy {
+  font-size: var(--text-body);
+  line-height: 1.62;
+}
+
+.small-copy {
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+
+.metric-figure {
+  letter-spacing: -0.035em;
+  font-variant-numeric: proportional-nums;
+  font-feature-settings: "pnum" on, "kern" on;
+}
+
+.expressive-media-frame {
+  border-radius: 36px 24px 36px 24px;
+}
+
+kbd {
+  font-family: inherit;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -185,7 +185,7 @@ class AppUpdateCheckerTest {
         """.trimIndent()
         val winExeRelease = UpdateFeedParser.parseRelease(
             rawJson = exeFallbackPayload,
-            preferredAssetExtensions = listOf(".msi", ".exe"),
+            preferredAssetExtensions = listOf(".exe", ".msi"),
             preferredArchToken = "x64",
         ).getOrThrow()
         assertEquals("https://github.com/example/app/releases/download/v1.6.1/hentaichan-v1.6.1-windows-x64.exe", winExeRelease.downloadUrl)

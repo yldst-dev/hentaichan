@@ -62,8 +62,8 @@ compose.desktop {
 
         val currentOs = OperatingSystem.current()
         val baseJvmArgs = mutableListOf(
-            "-Dhentaichan.appVersion=1.6.0",
-            "-Dhentaichan.appVersionCode=7",
+            "-Dhentaichan.appVersion=1.7.0",
+            "-Dhentaichan.appVersionCode=8",
             "-Dskiko.vsync.enabled=true",
             "-Dskiko.vsync.framelimit.fallback.enabled=false",
             "-Dskiko.swing.frame.pacing=true",
@@ -102,7 +102,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "HentaiChan"
-            packageVersion = "1.6.0"
+            packageVersion = "1.7.0"
             description = "HentaiChan Desktop Manga Viewer"
             copyright = "HentaiChan"
 

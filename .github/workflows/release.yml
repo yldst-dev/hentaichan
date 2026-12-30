@@ -70,17 +70,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build macOS DMG Installer
-        run: |
-          chmod +x gradlew
-          ./gradlew :shared:desktopTest :desktopApp:test :desktopApp:packageReleaseDmg --no-daemon
-
-      - name: Stage macOS DMG
+      - name: Build Styled macOS DMG Installer
         run: |
           TAG="${GITHUB_REF_NAME}"
-          DMG_SRC=$(ls desktopApp/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
+          chmod +x gradlew packaging/macos/build_styled_dmg.sh
+          ./gradlew :shared:desktopTest :desktopApp:test :desktopApp:createReleaseDistributable --no-daemon
           mkdir -p release-dist
-          cp "$DMG_SRC" "release-dist/hentaichan-${TAG}-macos-arm64.dmg"
+          ./packaging/macos/build_styled_dmg.sh \
+            desktopApp/build/compose/binaries/main-release/app/HentaiChan.app \
+            "release-dist/hentaichan-${TAG}-macos-arm64.dmg" \
+            "HentaiChan"
 
       - name: Upload macOS DMG Artifact
         uses: actions/upload-artifact@v4
@@ -100,35 +99,31 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure WiX Toolset on PATH
-        shell: pwsh
-        run: |
-          if ($env:WIX -and (Test-Path "$env:WIX\bin")) {
-            "$env:WIX\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          }
-
-      - name: Build Windows MSI Installer
-        shell: pwsh
-        run: |
-          .\gradlew.bat :shared:desktopTest :desktopApp:test :desktopApp:packageReleaseMsi --no-daemon
-
-      - name: Stage Windows MSI
+      - name: Build Custom Windows Setup Installer
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $msi = Get-ChildItem -Path "desktopApp\build\compose\binaries\main-release\msi\*.msi" | Select-Object -First 1
-          if (-not $msi) { throw "No MSI installer generated" }
+          $ver = $tag.TrimStart("v", "V")
+          .\gradlew.bat :shared:desktopTest :desktopApp:test :desktopApp:createReleaseDistributable --no-daemon
           New-Item -ItemType Directory -Force -Path "release-dist" | Out-Null
-          Copy-Item -Path $msi.FullName -Destination "release-dist\hentaichan-$tag-windows-x64.msi"
+          .\packaging\windows\pack_windows_installer.ps1 `
+            -AppImageDir "desktopApp\build\compose\binaries\main-release\app\HentaiChan" `
+            -OutExe "release-dist\hentaichan-$tag-windows-x64-setup.exe" `
+            -Version $ver
 
-      - name: Upload Windows MSI Artifact
+      - name: Upload Windows Setup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-release-msi
-          path: release-dist/*.msi
+          name: windows-release-setup
+          path: release-dist/*.exe
 
   publish-release:
     runs-on: ubuntu-latest

@@ -57,8 +57,8 @@ internal fun resolveDesktopCacheDir(): File {
 }
 
 class DesktopPlatformEnvironment(
-    override val appVersionName: String = "1.6.0",
-    override val appVersionCode: Int = 7,
+    override val appVersionName: String = "1.7.0",
+    override val appVersionCode: Int = 8,
     override val updateFeedUrl: String = "",
     private val onBringToForeground: () -> Unit = {},
 ) : PlatformEnvironment {

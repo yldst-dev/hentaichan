@@ -126,8 +126,8 @@ fun main() {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: AppUpdateChecker.DEFAULT_UPDATE_FEED_URL
-    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.6.0"
-    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 7
+    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.0"
+    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 8
     val environment = DesktopPlatformEnvironment(
         appVersionName = appVersionName,
         appVersionCode = appVersionCode,

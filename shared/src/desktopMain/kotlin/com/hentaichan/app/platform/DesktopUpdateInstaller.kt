@@ -228,8 +228,26 @@ class DesktopUpdateInstaller(
                 runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull(),
             )
         val installerPath = runCatching { installerFile.canonicalPath }.getOrDefault(installerFile.absolutePath)
+        val pid = ProcessHandle.current().pid().toString()
+
+        if (installerFile.name.endsWith(".exe", ignoreCase = true)) {
+            val args = mutableListOf(installerPath, "--update", "--wait-pid", pid, "--relaunch")
+            runningExe?.parentFile?.absolutePath?.takeIf { it.isNotBlank() }?.let { dir ->
+                args.add("--dir")
+                args.add(dir)
+            }
+            val started = runCatching {
+                ProcessBuilder(args).start()
+                true
+            }.getOrDefault(false)
+            if (started) {
+                _installState.value = UpdateInstallState.Installing(versionName)
+                onRequestAppExit()
+                return true
+            }
+        }
+
         if (installerFile.name.endsWith(".msi", ignoreCase = true) && !installerPath.contains('"')) {
-            val pid = ProcessHandle.current().pid().toString()
             val started = runCatching {
                 val pb = ProcessBuilder(
                     "powershell.exe",

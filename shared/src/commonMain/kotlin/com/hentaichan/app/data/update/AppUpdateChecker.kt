@@ -94,7 +94,7 @@ class AppUpdateChecker(
 
         val preferredExts = when {
             platformEnvironment.isMacOs -> listOf(".dmg")
-            platformEnvironment.isWindows -> listOf(".msi", ".exe")
+            platformEnvironment.isWindows -> listOf(".exe", ".msi")
             else -> listOf(".apk")
         }
         val preferredArch = if (platformEnvironment.isDesktop) {
