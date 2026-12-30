@@ -20,12 +20,6 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-sealed interface StartupUpdateState {
-    data object Checking : StartupUpdateState
-    data class Prompting(val update: AppUpdateCheckResult.UpdateAvailable) : StartupUpdateState
-    data object Ready : StartupUpdateState
-}
-
 class AppUpdateChecker(
     private val okHttpClient: OkHttpClient,
     private val settingsRepository: SettingsRepository,
@@ -34,9 +28,6 @@ class AppUpdateChecker(
 ) {
     private val _availableUpdate = MutableStateFlow<AppUpdateCheckResult.UpdateAvailable?>(null)
     val availableUpdate: StateFlow<AppUpdateCheckResult.UpdateAvailable?> = _availableUpdate.asStateFlow()
-
-    private val _startupState = MutableStateFlow<StartupUpdateState>(StartupUpdateState.Checking)
-    val startupState: StateFlow<StartupUpdateState> = _startupState.asStateFlow()
 
     val installState: StateFlow<UpdateInstallState> = updateInstaller.installState
 
@@ -50,24 +41,15 @@ class AppUpdateChecker(
         }
         val settings = settingsRepository.updateSettings.first()
         if (!settings.autoCheckEnabled) {
-            _startupState.value = StartupUpdateState.Ready
             return AppUpdateCheckResult.UpToDate(
                 currentVersion = AppVersionComparator.normalize(platformEnvironment.appVersionName),
                 latestVersion = AppVersionComparator.normalize(platformEnvironment.appVersionName),
             )
         }
 
-        _startupState.value = StartupUpdateState.Checking
-        val result = withTimeoutOrNull(timeoutMillis) {
+        return withTimeoutOrNull(timeoutMillis) {
             checkForUpdate(manual = false, ignoreInterval = true)
         }
-        val pending = _availableUpdate.value
-        _startupState.value = if (pending != null) {
-            StartupUpdateState.Prompting(pending)
-        } else {
-            StartupUpdateState.Ready
-        }
-        return result
     }
 
     suspend fun checkForUpdate(
@@ -152,19 +134,17 @@ class AppUpdateChecker(
     fun dismissPrompt() {
         updateInstaller.reset()
         _availableUpdate.value = null
-        _startupState.value = StartupUpdateState.Ready
     }
 
     suspend fun skipVersion(versionName: String) {
         settingsRepository.setSkippedUpdateVersion(AppVersionComparator.normalize(versionName))
         updateInstaller.reset()
         _availableUpdate.value = null
-        _startupState.value = StartupUpdateState.Ready
     }
 
     companion object {
         const val DEFAULT_UPDATE_FEED_URL: String = "https://api.github.com/repos/yldst-dev/hentaichan/releases/latest"
-        const val STARTUP_CHECK_TIMEOUT_MS: Long = 4_500L
+        const val STARTUP_CHECK_TIMEOUT_MS: Long = 8_000L
         const val AUTO_CHECK_INTERVAL_MILLIS: Long = 12L * 60L * 60L * 1000L
         private const val MAX_RESPONSE_BYTES: Long = 256L * 1024L
 

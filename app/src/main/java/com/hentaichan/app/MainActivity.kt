@@ -38,7 +38,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowMetricsCalculator
-import com.hentaichan.app.data.update.StartupUpdateState
 import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
@@ -58,7 +57,6 @@ import com.hentaichan.app.presentation.lock.AppLockOverlay
 import com.hentaichan.app.presentation.navigation.HentaiChanRootApp
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
 import com.hentaichan.app.presentation.update.AppUpdateDialog
-import com.hentaichan.app.presentation.update.StartupUpdateGate
 import com.hentaichan.app.presentation.viewer.VolumeKeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -98,7 +96,6 @@ class MainActivity : FragmentActivity() {
                 .collectAsStateWithLifecycle()
             val hapticsEnabled by settingsRepository.hapticsEnabled
                 .collectAsStateWithLifecycle(initialValue = true)
-            val startupUpdateState by appUpdateChecker.startupState.collectAsStateWithLifecycle()
             val availableUpdate by appUpdateChecker.availableUpdate.collectAsStateWithLifecycle()
             val updateInstallState by appUpdateChecker.installState.collectAsStateWithLifecycle()
             val isUnlocked by isUnlockedState.collectAsStateWithLifecycle()
@@ -185,7 +182,6 @@ class MainActivity : FragmentActivity() {
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
-                        val isStartupUpdateActive = startupUpdateState !is StartupUpdateState.Ready
 
                         if (isLocked) {
                             BackHandler(enabled = true) {
@@ -207,29 +203,6 @@ class MainActivity : FragmentActivity() {
                                 onDismiss = {
                                     appHaptics.tick()
                                     isPrivacyCurtainState.value = false
-                                },
-                            )
-                        } else if (isStartupUpdateActive) {
-                            StartupUpdateGate(
-                                startupState = startupUpdateState,
-                                installState = updateInstallState,
-                                installerLabel = appUpdateChecker.updateInstaller.installerLabel,
-                                onDownloadAndInstall = ::startUpdateDownload,
-                                onOpenInstallPermission = {
-                                    appHaptics.click()
-                                    appUpdateChecker.openInstallPermissionSettings()
-                                },
-                                onLaunchDownloaded = { apkFile ->
-                                    appHaptics.confirm()
-                                    appUpdateChecker.launchDownloadedInstaller(apkFile)
-                                },
-                                onSkip = { version ->
-                                    appHaptics.tick()
-                                    appScope.launch { appUpdateChecker.skipVersion(version) }
-                                },
-                                onContinueToApp = {
-                                    appHaptics.tick()
-                                    appUpdateChecker.dismissPrompt()
                                 },
                             )
                         } else {
@@ -269,6 +242,10 @@ class MainActivity : FragmentActivity() {
                                     onLaunchDownloaded = { apkFile ->
                                         appHaptics.confirm()
                                         appUpdateChecker.launchDownloadedInstaller(apkFile)
+                                    },
+                                    onOpenReleaseNotes = {
+                                        appHaptics.click()
+                                        openVerifiedUpdateUrl(update.release.releasePageUrl)
                                     },
                                     onSkip = {
                                         appHaptics.tick()

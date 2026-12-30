@@ -1915,8 +1915,8 @@ private fun DataAndAppCategoryContent(
         }
 
         SettingsSwitchRow(
-            title = "앱 실행 시 자동 업데이트 확인",
-            subtitle = "앱 실행 시 가장 먼저 GitHub 릴리스의 새 버전을 확인하고 자동 업데이트를 안내합니다.",
+            title = "앱 실행 시 새 버전 알림",
+            subtitle = "앱을 켤 때 새 버전이 있으면 체인지 로그와 함께 업데이트 선택 창을 띄웁니다.",
             checked = uiState.updateSettings.autoCheckEnabled,
             onCheckedChange = { onIntent(SettingsIntent.ToggleAutoUpdateCheck(it)) },
         )

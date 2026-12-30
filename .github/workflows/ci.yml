@@ -82,4 +82,4 @@ jobs:
           .\packaging\windows\pack_windows_installer.ps1 `
             -AppImageDir "desktopApp\build\compose\binaries\main-release\app\HentaiChan" `
             -OutExe "desktopApp\build\compose\binaries\main-release\HentaiChan-ci-setup.exe" `
-            -Version "1.7.2"
+            -Version "1.7.3"

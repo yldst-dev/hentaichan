@@ -213,3 +213,66 @@ object UpdateFeedParser {
         )
     }
 }
+
+sealed interface ChangelogEntry {
+    data class Heading(val text: String) : ChangelogEntry
+    data class Bullet(val text: String) : ChangelogEntry
+    data class Paragraph(val text: String) : ChangelogEntry
+}
+
+object UpdateChangelogFormatter {
+    private val headingRegex = Regex("""^#{1,6}\s+(.+)$""")
+    private val bulletRegex = Regex("""^(?:[-*+]|\d+\.)\s+(.+)$""")
+    private val dividerRegex = Regex("""^[-*_]{3,}$""")
+    private val markdownLinkRegex = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+    private val compareRangeRegex = Regex("""https?://github\.com/[^/\s]+/[^/\s]+/compare/([^\s)]+)""")
+    private val isoDatePrefixRegex = Regex("""^(\d{4})-(\d{2})-(\d{2})""")
+
+    fun formatPublishedDate(publishedAt: String): String? {
+        val match = isoDatePrefixRegex.find(publishedAt.trim()) ?: return null
+        return "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3]}"
+    }
+
+    fun parse(rawNotes: String): List<ChangelogEntry> {
+        if (rawNotes.isBlank()) return emptyList()
+        val entries = mutableListOf<ChangelogEntry>()
+        rawNotes.lineSequence().forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || dividerRegex.matches(trimmed)) return@forEach
+
+            val compareMatch = compareRangeRegex.find(trimmed)
+            if (compareMatch != null && trimmed.contains("Full Changelog", ignoreCase = true)) {
+                val range = compareMatch.groupValues[1].replace("...", " → ")
+                entries.add(ChangelogEntry.Paragraph("전체 변경 비교: $range"))
+                return@forEach
+            }
+
+            headingRegex.matchEntire(trimmed)?.let { match ->
+                val cleaned = cleanInlineMarkdown(match.groupValues[1])
+                if (cleaned.isNotEmpty()) entries.add(ChangelogEntry.Heading(cleaned))
+                return@forEach
+            }
+
+            bulletRegex.matchEntire(trimmed)?.let { match ->
+                val cleaned = cleanInlineMarkdown(match.groupValues[1])
+                if (cleaned.isNotEmpty()) entries.add(ChangelogEntry.Bullet(cleaned))
+                return@forEach
+            }
+
+            val cleaned = cleanInlineMarkdown(trimmed)
+            if (cleaned.isNotEmpty()) {
+                entries.add(ChangelogEntry.Paragraph(cleaned))
+            }
+        }
+        return entries
+    }
+
+    private fun cleanInlineMarkdown(input: String): String {
+        return input
+            .replace(markdownLinkRegex, "$1")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .trim()
+    }
+}

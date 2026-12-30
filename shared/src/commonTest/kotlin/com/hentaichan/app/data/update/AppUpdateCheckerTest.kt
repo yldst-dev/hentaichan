@@ -2,6 +2,8 @@ package com.hentaichan.app.data.update
 
 import com.hentaichan.app.domain.update.AppUpdateCheckResult
 import com.hentaichan.app.domain.update.AppVersionComparator
+import com.hentaichan.app.domain.update.ChangelogEntry
+import com.hentaichan.app.domain.update.UpdateChangelogFormatter
 import com.hentaichan.app.domain.update.UpdateFeedParser
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -222,5 +224,33 @@ class AppUpdateCheckerTest {
             tempApk.delete()
             tempInvalid.delete()
         }
+    }
+
+    @Test
+    fun formatsReleaseChangelogMarkdownAndPublishedDate() {
+        val raw = """
+            ## HentaiChan v1.7.2
+
+            ### 변경 사항
+            - **키보드 방향키 수정**: `Main.kt`의 [핸들러](https://github.com/yldst-dev/hentaichan)를 갱신했습니다.
+            * 넘패드 방향키를 정규화했습니다.
+            ---
+            **Full Changelog**: https://github.com/yldst-dev/hentaichan/compare/v1.7.1...v1.7.2
+        """.trimIndent()
+
+        val entries = UpdateChangelogFormatter.parse(raw)
+        assertEquals(
+            listOf(
+                ChangelogEntry.Heading("HentaiChan v1.7.2"),
+                ChangelogEntry.Heading("변경 사항"),
+                ChangelogEntry.Bullet("키보드 방향키 수정: Main.kt의 핸들러를 갱신했습니다."),
+                ChangelogEntry.Bullet("넘패드 방향키를 정규화했습니다."),
+                ChangelogEntry.Paragraph("전체 변경 비교: v1.7.1 → v1.7.2"),
+            ),
+            entries,
+        )
+        assertEquals(emptyList<ChangelogEntry>(), UpdateChangelogFormatter.parse("   \n---"))
+        assertEquals("2026.12.30", UpdateChangelogFormatter.formatPublishedDate("2026-12-30T03:55:29Z"))
+        assertEquals(null, UpdateChangelogFormatter.formatPublishedDate(""))
     }
 }

@@ -36,7 +36,6 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import coil3.SingletonImageLoader
 import com.hentaichan.app.data.update.AppUpdateChecker
-import com.hentaichan.app.data.update.StartupUpdateState
 import com.hentaichan.app.di.AppContainer
 import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.domain.model.AppThemeMode
@@ -56,6 +55,7 @@ import com.hentaichan.app.platform.LocalPlatformFilePicker
 import com.hentaichan.app.platform.LocalShortcutDispatcher
 import com.hentaichan.app.platform.NoOpBiometricAuthenticator
 import com.hentaichan.app.platform.ShortcutDispatcher
+import com.hentaichan.app.platform.UpdateInstallState
 import com.hentaichan.app.presentation.common.AppHaptics
 import com.hentaichan.app.presentation.common.FoldPostureCalculator
 import com.hentaichan.app.presentation.common.LocalAppHaptics
@@ -64,7 +64,6 @@ import com.hentaichan.app.presentation.lock.AppLockOverlay
 import com.hentaichan.app.presentation.navigation.HentaiChanRootApp
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
 import com.hentaichan.app.presentation.update.AppUpdateDialog
-import com.hentaichan.app.presentation.update.StartupUpdateGate
 import io.github.vinceglb.filekit.FileKit
 import kotlinx.coroutines.launch
 import java.awt.Color
@@ -128,8 +127,8 @@ fun main() {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: AppUpdateChecker.DEFAULT_UPDATE_FEED_URL
-    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.2"
-    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 10
+    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.3"
+    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 11
     val environment = DesktopPlatformEnvironment(
         appVersionName = appVersionName,
         appVersionCode = appVersionCode,
@@ -172,7 +171,6 @@ fun main() {
         val privacySettings by container.settingsRepository.privacySettings.collectAsState()
         val readerSettings by container.settingsRepository.readerSettings.collectAsState(initial = ReaderSettings())
         val isPrivacyHydrated by container.settingsRepository.isPrivacyHydrated.collectAsState()
-        val startupUpdateState by container.appUpdateChecker.startupState.collectAsState()
         val availableUpdate by container.appUpdateChecker.availableUpdate.collectAsState()
         val updateInstallState by container.appUpdateChecker.installState.collectAsState()
         val isViewerActive by shortcutDispatcher.viewerActiveState.collectAsState()
@@ -182,8 +180,7 @@ fun main() {
         val appScope = rememberCoroutineScope()
 
         val isLocked = privacySettings.isAppLockEnabled && !isUnlocked
-        val isStartupUpdateActive = startupUpdateState !is StartupUpdateState.Ready
-        val isOverlayBlocking = isLocked || showShortcutHelp || isStartupUpdateActive
+        val isOverlayBlocking = isLocked || showShortcutHelp || availableUpdate != null
 
         val systemDark = isSystemInDarkTheme()
         val effectiveDarkTheme = when (readerSettings.appThemeMode) {
@@ -228,6 +225,14 @@ fun main() {
                     when {
                         showShortcutHelp -> {
                             showShortcutHelp = false
+                            true
+                        }
+                        availableUpdate != null -> {
+                            val isUpdateBusy = updateInstallState is UpdateInstallState.Downloading ||
+                                updateInstallState is UpdateInstallState.Installing
+                            if (!isUpdateBusy) {
+                                container.appUpdateChecker.dismissPrompt()
+                            }
                             true
                         }
                         windowState.placement == WindowPlacement.Fullscreen -> {
@@ -526,23 +531,6 @@ fun main() {
                                 onVerifyPin = { pin -> container.settingsRepository.verifyPin(pin) },
                                 onUnlocked = { isUnlocked = true },
                             )
-                        } else if (isStartupUpdateActive) {
-                            StartupUpdateGate(
-                                startupState = startupUpdateState,
-                                installState = updateInstallState,
-                                installerLabel = container.updateInstaller.installerLabel,
-                                onDownloadAndInstall = ::startUpdateDownload,
-                                onOpenInstallPermission = {},
-                                onLaunchDownloaded = { file ->
-                                    container.appUpdateChecker.launchDownloadedInstaller(file)
-                                },
-                                onSkip = { version ->
-                                    appScope.launch {
-                                        container.appUpdateChecker.skipVersion(version)
-                                    }
-                                },
-                                onContinueToApp = { container.appUpdateChecker.dismissPrompt() },
-                            )
                         } else {
                             HentaiChanRootApp(
                                 windowWidthSizeClass = widthSizeClass,
@@ -562,6 +550,11 @@ fun main() {
                                     onOpenInstallPermission = {},
                                     onLaunchDownloaded = { file ->
                                         container.appUpdateChecker.launchDownloadedInstaller(file)
+                                    },
+                                    onOpenReleaseNotes = {
+                                        if (UpdateFeedParser.isSafeHttpsUrl(update.release.releasePageUrl)) {
+                                            environment.openExternalUrl(update.release.releasePageUrl)
+                                        }
                                     },
                                     onSkip = {
                                         appScope.launch {
@@ -594,8 +587,8 @@ fun main() {
                                 windowIcon = windowIcon,
                                 isMaximized = windowState.placement == WindowPlacement.Maximized,
                                 isDarkTheme = effectiveDarkTheme,
-                                forceLightContent = isViewerActive && !isStartupUpdateActive && !isLocked,
-                                isLocked = isLocked || isStartupUpdateActive,
+                                forceLightContent = isViewerActive && !isLocked,
+                                isLocked = isLocked,
                                 onMinimize = { windowState.isMinimized = true },
                                 onToggleMaximize = ::toggleWindowsMaximize,
                                 onClose = ::closeApplication,
