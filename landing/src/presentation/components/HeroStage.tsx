@@ -31,44 +31,68 @@ export function HeroStage({
     target: stageRef,
     offset: ["start end", "end start"],
   });
-  const imageOffsetY = useTransform(scrollYProgress, [0, 1], [-18, 22]);
+  const imageOffsetY = useTransform(scrollYProgress, [0, 1], [-8, 10]);
 
   return (
     <section
       id="top"
-      className="bg-[var(--md-surface)] px-5 pb-16 pt-24 sm:px-8 sm:pb-24 sm:pt-28"
+      className="flex min-h-[100svh] flex-col items-center justify-center bg-[var(--md-surface)] px-5 pb-10 pt-24 sm:px-8 sm:pb-12 sm:pt-24"
     >
-      <div className="mx-auto max-w-6xl">
-        <div className="mx-auto max-w-3xl text-center">
+      <div className="mx-auto flex w-full max-w-5xl flex-col items-center text-center">
+        <motion.div
+          ref={stageRef}
+          initial={{ opacity: 0, y: 18, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{
+            y: slowSpatial,
+            scale: slowSpatial,
+            opacity: defaultEffects,
+          }}
+          className="w-[min(100%,520px,calc(33svh*16/9))] overflow-hidden rounded-[28px] border border-[var(--md-outline-variant)]/55 bg-[#EFEBF2] sm:rounded-[32px]"
+        >
+          <div className="aspect-[16/9] w-full overflow-hidden">
+            <motion.img
+              src={hero.imagePath}
+              alt={hero.imageAlt}
+              style={{ y: imageOffsetY }}
+              className="h-[104%] w-full object-cover object-center"
+            />
+          </div>
+        </motion.div>
+
+        <div className="mt-7 max-w-3xl sm:mt-8">
           <motion.h1
-            initial={{ opacity: 0, y: 22 }}
+            initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ y: slowSpatial, opacity: defaultEffects }}
+            transition={{
+              y: { ...slowSpatial, delay: 0.06 },
+              opacity: { ...defaultEffects, delay: 0.06 },
+            }}
             className="hero-display text-[var(--md-on-surface)]"
           >
             {hero.headline}
           </motion.h1>
 
           <motion.p
-            initial={{ opacity: 0, y: 16 }}
+            initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{
-              y: { ...slowSpatial, delay: 0.06 },
-              opacity: { ...defaultEffects, delay: 0.06 },
+              y: { ...slowSpatial, delay: 0.1 },
+              opacity: { ...defaultEffects, delay: 0.1 },
             }}
-            className="body-copy mx-auto mt-5 max-w-xl text-[var(--md-on-surface-variant)]"
+            className="body-copy mx-auto mt-4 max-w-xl text-[var(--md-on-surface-variant)]"
           >
             {hero.subtitle}
           </motion.p>
 
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{
-              y: { ...slowSpatial, delay: 0.12 },
-              opacity: { ...defaultEffects, delay: 0.12 },
+              y: { ...slowSpatial, delay: 0.14 },
+              opacity: { ...defaultEffects, delay: 0.14 },
             }}
-            className="mt-8 flex justify-center"
+            className="mt-7 flex justify-center"
           >
             <ExpressiveSplitButton
               primaryLabel={`${recommendedRelease.name} ${recommendedRelease.packageFormat} 내려받기`}
@@ -77,27 +101,6 @@ export function HeroStage({
             />
           </motion.div>
         </div>
-
-        <motion.div
-          ref={stageRef}
-          initial={{ opacity: 0, y: 28, scale: 0.985 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{
-            y: { ...slowSpatial, delay: 0.16 },
-            scale: { ...slowSpatial, delay: 0.16 },
-            opacity: { ...defaultEffects, delay: 0.16 },
-          }}
-          className="mt-10 overflow-hidden rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[#EFEBF2] sm:mt-12 sm:rounded-[36px]"
-        >
-          <div className="aspect-[16/9] w-full overflow-hidden">
-            <motion.img
-              src={hero.imagePath}
-              alt={hero.imageAlt}
-              style={{ y: imageOffsetY }}
-              className="h-[108%] w-full object-cover object-center"
-            />
-          </div>
-        </motion.div>
       </div>
     </section>
   );
