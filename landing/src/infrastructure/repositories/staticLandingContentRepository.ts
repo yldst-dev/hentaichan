@@ -2,8 +2,7 @@ import type { LandingContent } from "../../domain/entities/featureShowcase";
 import type { LandingContentRepository } from "../../domain/repositories/landingContentRepository";
 
 const REPO_URL = "https://github.com/yldst-dev/hentaichan";
-const RELEASE_TAG = "v1.6.0";
-const RELEASE_DOWNLOAD_BASE = `${REPO_URL}/releases/download/${RELEASE_TAG}`;
+const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
 
 export class StaticLandingContentRepository implements LandingContentRepository {
   getLandingContent(): LandingContent {
@@ -158,8 +157,7 @@ export class StaticLandingContentRepository implements LandingContentRepository 
       ],
       release: {
         appName: "HentaiChan",
-        version: RELEASE_TAG,
-        releasePageUrl: `${REPO_URL}/releases/latest`,
+        releasePageUrl: LATEST_RELEASE_URL,
         repositoryUrl: REPO_URL,
         licenseUrl: `${REPO_URL}/blob/master/LICENSE`,
         platforms: [
@@ -168,8 +166,7 @@ export class StaticLandingContentRepository implements LandingContentRepository 
             name: "Android",
             requirement: "Android 8.0 이상",
             packageFormat: "APK",
-            fileName: `hentaichan-${RELEASE_TAG}-release.apk`,
-            downloadUrl: `${RELEASE_DOWNLOAD_BASE}/hentaichan-${RELEASE_TAG}-release.apk`,
+            downloadUrl: LATEST_RELEASE_URL,
             headline: "배경화면 색을 담는 모바일 앱",
           },
           {
@@ -177,8 +174,7 @@ export class StaticLandingContentRepository implements LandingContentRepository 
             name: "macOS",
             requirement: "macOS 13 이상 Apple Silicon",
             packageFormat: "DMG",
-            fileName: `hentaichan-${RELEASE_TAG}-macos-arm64.dmg`,
-            downloadUrl: `${RELEASE_DOWNLOAD_BASE}/hentaichan-${RELEASE_TAG}-macos-arm64.dmg`,
+            downloadUrl: LATEST_RELEASE_URL,
             headline: "고주사율에 맞춘 네이티브 macOS 앱",
           },
           {
@@ -186,8 +182,7 @@ export class StaticLandingContentRepository implements LandingContentRepository 
             name: "Windows",
             requirement: "Windows 10 및 11 x64",
             packageFormat: "MSI",
-            fileName: `hentaichan-${RELEASE_TAG}-windows-x64.msi`,
-            downloadUrl: `${RELEASE_DOWNLOAD_BASE}/hentaichan-${RELEASE_TAG}-windows-x64.msi`,
+            downloadUrl: LATEST_RELEASE_URL,
             headline: "가볍게 설치하는 Windows 앱",
           },
         ],

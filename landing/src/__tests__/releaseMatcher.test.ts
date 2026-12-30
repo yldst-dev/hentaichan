@@ -19,16 +19,16 @@ describe("releaseMatcher", () => {
     expect(detectPlatformFromUserAgent("UnknownBrowser/1.0")).toBe("android");
   });
 
-  it("matches exact platform release artifact", () => {
+  it("matches exact platform release targeting the latest releases page", () => {
     const repository = new StaticLandingContentRepository();
-    const { platforms } = repository.getLandingContent().release;
+    const { platforms, releasePageUrl } = repository.getLandingContent().release;
 
     const macRelease = findReleaseForPlatform(platforms, "macos");
     expect(macRelease.packageFormat).toBe("DMG");
-    expect(macRelease.fileName).toContain("macos-arm64.dmg");
+    expect(macRelease.downloadUrl).toBe(releasePageUrl);
 
     const winRelease = findReleaseForPlatform(platforms, "windows");
     expect(winRelease.packageFormat).toBe("MSI");
-    expect(winRelease.fileName).toContain("windows-x64.msi");
+    expect(winRelease.downloadUrl).toBe(releasePageUrl);
   });
 });
