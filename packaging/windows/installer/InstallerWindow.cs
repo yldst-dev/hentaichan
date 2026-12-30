@@ -794,7 +794,7 @@ namespace HentaiChanInstaller
                     string selected = dialog.SelectedPath.TrimEnd('\\');
                     if (!selected.EndsWith("HentaiChan", StringComparison.OrdinalIgnoreCase))
                     {
-                        selected = Path.Combine(selected, "HentaiChan");
+                        selected = System.IO.Path.Combine(selected, "HentaiChan");
                     }
                     _pathTextBox.Text = selected;
                 }
