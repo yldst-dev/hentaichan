@@ -24,6 +24,7 @@ sealed interface AppShortcutEvent {
     data object NavigateBack : AppShortcutEvent
 
     data class ViewerStep(val forward: Boolean) : AppShortcutEvent
+    data class ViewerHorizontalStep(val toRight: Boolean) : AppShortcutEvent
     data class ViewerJumpEdge(val toEnd: Boolean) : AppShortcutEvent
     data class ViewerVerticalScroll(val deltaPx: Float) : AppShortcutEvent
     data class ViewerZoomDelta(val factor: Float) : AppShortcutEvent

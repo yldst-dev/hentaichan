@@ -8,9 +8,11 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.type
 import com.hentaichan.app.domain.model.ReadMode
 import com.hentaichan.app.platform.AppShortcutEvent
+import java.awt.event.KeyEvent as AwtKeyEvent
 
 data class KeyInput(
     val key: Key,
@@ -25,8 +27,20 @@ data class KeyInput(
 
 object DesktopShortcutMapper {
 
+    internal fun normalizeKey(key: Key): Key = when (key.nativeKeyCode) {
+        AwtKeyEvent.VK_LEFT, AwtKeyEvent.VK_KP_LEFT -> Key.DirectionLeft
+        AwtKeyEvent.VK_RIGHT, AwtKeyEvent.VK_KP_RIGHT -> Key.DirectionRight
+        AwtKeyEvent.VK_UP, AwtKeyEvent.VK_KP_UP -> Key.DirectionUp
+        AwtKeyEvent.VK_DOWN, AwtKeyEvent.VK_KP_DOWN -> Key.DirectionDown
+        AwtKeyEvent.VK_PAGE_UP -> Key.PageUp
+        AwtKeyEvent.VK_PAGE_DOWN -> Key.PageDown
+        AwtKeyEvent.VK_HOME -> Key.MoveHome
+        AwtKeyEvent.VK_END -> Key.MoveEnd
+        else -> key
+    }
+
     fun fromKeyEvent(event: KeyEvent, isMacOs: Boolean): KeyInput = KeyInput(
-        key = event.key,
+        key = normalizeKey(event.key),
         isKeyDown = event.type == KeyEventType.KeyDown,
         isKeyUp = event.type == KeyEventType.KeyUp,
         isPrimaryModifier = if (isMacOs) event.isMetaPressed else event.isCtrlPressed,
@@ -42,25 +56,26 @@ object DesktopShortcutMapper {
         isTextInputFocused: Boolean,
         isOverlayBlocking: Boolean,
     ): AppShortcutEvent? {
+        val key = normalizeKey(input.key)
         if (input.isKeyUp) {
-            if (isViewerActive && !isTextInputFocused && !isOverlayBlocking && input.key == Key.O) {
+            if (isViewerActive && !isTextInputFocused && !isOverlayBlocking && key == Key.O) {
                 return AppShortcutEvent.ViewerSetPeekOriginal(false)
             }
             return null
         }
         if (!input.isKeyDown) return null
 
-        if (input.key == Key.Escape) {
+        if (key == Key.Escape) {
             return AppShortcutEvent.NavigateBack
         }
 
         if (isOverlayBlocking) return null
 
         if (input.isPrimaryModifier) {
-            if (input.isCtrl && input.isMeta && input.key == Key.F) {
+            if (input.isCtrl && input.isMeta && key == Key.F) {
                 return AppShortcutEvent.ToggleFullscreen
             }
-            return when (input.key) {
+            return when (key) {
                 Key.One -> AppShortcutEvent.SelectTab(0)
                 Key.Two -> AppShortcutEvent.SelectTab(1)
                 Key.Three -> AppShortcutEvent.SelectTab(2)
@@ -76,31 +91,31 @@ object DesktopShortcutMapper {
             }
         }
 
-        if (input.key == Key.F1) return AppShortcutEvent.OpenShortcutHelp
-        if (input.key == Key.F5) return AppShortcutEvent.Refresh
-        if (input.key == Key.F11) return AppShortcutEvent.ToggleFullscreen
+        if (key == Key.F1) return AppShortcutEvent.OpenShortcutHelp
+        if (key == Key.F5) return AppShortcutEvent.Refresh
+        if (key == Key.F11) return AppShortcutEvent.ToggleFullscreen
 
         if (isTextInputFocused) return null
 
-        if (input.isAlt && !isViewerActive && input.key == Key.DirectionLeft) {
+        if (input.isAlt && !isViewerActive && key == Key.DirectionLeft) {
             return AppShortcutEvent.NavigateBack
         }
 
-        if (input.key == Key.Slash && input.isShift) {
+        if (key == Key.Slash && input.isShift) {
             return AppShortcutEvent.OpenShortcutHelp
         }
 
         if (!isViewerActive) {
-            return when (input.key) {
+            return when (key) {
                 Key.Slash -> AppShortcutEvent.FocusSearch
                 Key.Delete, Key.Backspace -> AppShortcutEvent.DeleteSelection
                 else -> null
             }
         }
 
-        return when (input.key) {
-            Key.DirectionLeft, Key.A -> AppShortcutEvent.ViewerStep(forward = false)
-            Key.DirectionRight, Key.D -> AppShortcutEvent.ViewerStep(forward = true)
+        return when (key) {
+            Key.DirectionLeft, Key.A -> AppShortcutEvent.ViewerHorizontalStep(toRight = false)
+            Key.DirectionRight, Key.D -> AppShortcutEvent.ViewerHorizontalStep(toRight = true)
             Key.Spacebar -> AppShortcutEvent.ViewerStep(forward = !input.isShift)
             Key.PageDown -> AppShortcutEvent.ViewerStep(forward = true)
             Key.PageUp -> AppShortcutEvent.ViewerStep(forward = false)

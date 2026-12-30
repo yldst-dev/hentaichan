@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyShortcut
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -126,8 +128,8 @@ fun main() {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: AppUpdateChecker.DEFAULT_UPDATE_FEED_URL
-    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.1"
-    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 9
+    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.2"
+    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 10
     val environment = DesktopPlatformEnvironment(
         appVersionName = appVersionName,
         appVersionCode = appVersionCode,
@@ -260,21 +262,23 @@ fun main() {
 
         requestAppExit = ::closeApplication
 
+        val currentOnPreviewKeyEvent = rememberUpdatedState<(KeyEvent) -> Boolean> { keyEvent ->
+            val mapped = DesktopShortcutMapper.map(
+                input = DesktopShortcutMapper.fromKeyEvent(keyEvent, isMacOs = environment.isMacOs),
+                isViewerActive = shortcutDispatcher.isViewerActive,
+                isTextInputFocused = shortcutDispatcher.isTextInputFocused,
+                isOverlayBlocking = isOverlayBlocking,
+            )
+            if (mapped != null) handleShortcut(mapped) else false
+        }
+
         Window(
             onCloseRequest = ::closeApplication,
             state = windowState,
             title = "HentaiChan",
             icon = windowIcon,
             undecorated = environment.isWindows,
-            onPreviewKeyEvent = { keyEvent ->
-                val mapped = DesktopShortcutMapper.map(
-                    input = DesktopShortcutMapper.fromKeyEvent(keyEvent, isMacOs = environment.isMacOs),
-                    isViewerActive = shortcutDispatcher.isViewerActive,
-                    isTextInputFocused = shortcutDispatcher.isTextInputFocused,
-                    isOverlayBlocking = isOverlayBlocking,
-                )
-                if (mapped != null) handleShortcut(mapped) else false
-            },
+            onPreviewKeyEvent = { currentOnPreviewKeyEvent.value(it) },
         ) {
             LaunchedEffect(window) {
                 activeWindowRef = window

@@ -11,7 +11,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <EnableDefaultItems>false</EnableDefaultItems>
     <Version Condition="'$(InstallerVersion)' != ''">$(InstallerVersion)</Version>
-    <Version Condition="'$(InstallerVersion)' == ''">1.7.1</Version>
+    <Version Condition="'$(InstallerVersion)' == ''">1.7.2</Version>
     <Product>HentaiChan</Product>
     <Company>HentaiChan</Company>
     <AssemblyTitle>HentaiChan Installer</AssemblyTitle>

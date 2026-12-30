@@ -172,6 +172,7 @@ import com.hentaichan.app.presentation.common.shortKoreanLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -269,15 +270,28 @@ fun ViewerScreen(
         }
     }
 
-    LaunchedEffect(shortcutDispatcher, pages.size) {
+    val latestPageCount by rememberUpdatedState(pages.size)
+    val latestReadMode by rememberUpdatedState(effectiveReadMode)
+    val latestDoublePageLtr by rememberUpdatedState(uiState.readerSettings.doublePageLtr)
+    val latestTranslationEnabled by rememberUpdatedState(uiState.isTranslationEnabled)
+
+    LaunchedEffect(shortcutDispatcher) {
         shortcutDispatcher.events.collect { event ->
             when (event) {
                 is AppShortcutEvent.ViewerStep -> {
                     viewModel.volumeKeyDispatcher.dispatchHardwareStep(event.forward)
                 }
+                is AppShortcutEvent.ViewerHorizontalStep -> {
+                    val forward = resolveHorizontalStepForward(
+                        toRight = event.toRight,
+                        readMode = latestReadMode,
+                        doublePageLtr = latestDoublePageLtr,
+                    )
+                    viewModel.volumeKeyDispatcher.dispatchHardwareStep(forward)
+                }
                 is AppShortcutEvent.ViewerJumpEdge -> {
-                    if (pages.isNotEmpty()) {
-                        val target = if (event.toEnd) pages.lastIndex else 0
+                    if (latestPageCount > 0) {
+                        val target = if (event.toEnd) latestPageCount - 1 else 0
                         viewModel.onIntent(ViewerIntent.PageChanged(target))
                     }
                 }
@@ -291,7 +305,7 @@ fun ViewerScreen(
                     viewModel.onIntent(ViewerIntent.ToggleTranslation)
                 }
                 is AppShortcutEvent.ViewerSetPeekOriginal -> {
-                    if (uiState.isTranslationEnabled) {
+                    if (latestTranslationEnabled) {
                         viewModel.onIntent(ViewerIntent.SetPeekingOriginal(event.peeking))
                     }
                 }
@@ -893,6 +907,15 @@ private fun aggregateSlotTranslationStatus(
     )
 }
 
+internal fun resolveHorizontalStepForward(
+    toRight: Boolean,
+    readMode: ReadMode,
+    doublePageLtr: Boolean,
+): Boolean {
+    val reverseLayout = readMode == ReadMode.RTL || (readMode == ReadMode.DOUBLE_PAGE && !doublePageLtr)
+    return if (reverseLayout) !toRight else toRight
+}
+
 @Composable
 private fun PagedMangaReader(
     pages: List<GalleryPage>,
@@ -926,10 +949,16 @@ private fun PagedMangaReader(
     val scope = rememberCoroutineScope()
     val haptics = LocalAppHaptics.current
     val reverseLayout = readMode == ReadMode.RTL || (readMode == ReadMode.DOUBLE_PAGE && !doublePageLtr)
+    var lastReportedPageIndex by remember(safeSlots) { mutableStateOf<Int?>(null) }
+    var pendingTargetSlot by remember(safeSlots) { mutableStateOf<Int?>(null) }
+    var stepScrollJob by remember(safeSlots) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(currentPageIndex, safeSlots) {
+        if (currentPageIndex == lastReportedPageIndex) return@LaunchedEffect
         val targetSlot = SpreadLayoutCalculator.slotIndexForPage(safeSlots, currentPageIndex)
         if (targetSlot != pagerState.currentPage && targetSlot in safeSlots.indices) {
+            stepScrollJob?.cancel()
+            pendingTargetSlot = null
             pagerState.scrollToPage(targetSlot)
         }
     }
@@ -939,25 +968,41 @@ private fun PagedMangaReader(
             .distinctUntilChanged()
             .collect { slotIndex ->
                 val primaryPage = safeSlots.getOrNull(slotIndex)?.primaryPageIndex ?: return@collect
+                lastReportedPageIndex = primaryPage
                 onPageChanged(primaryPage)
             }
     }
 
+    fun animateToSlot(target: Int) {
+        pendingTargetSlot = target
+        haptics.tick()
+        stepScrollJob?.cancel()
+        stepScrollJob = scope.launch {
+            try {
+                pagerState.animateScrollToPage(target)
+            } finally {
+                if (pendingTargetSlot == target) {
+                    pendingTargetSlot = null
+                }
+            }
+        }
+    }
+
     fun stepForward() {
-        val next = pagerState.currentPage + 1
+        val base = pendingTargetSlot ?: pagerState.currentPage
+        val next = base + 1
         if (next <= safeSlots.lastIndex) {
-            haptics.tick()
-            scope.launch { pagerState.animateScrollToPage(next) }
+            animateToSlot(next)
         } else {
             onReachEnd()
         }
     }
 
     fun stepBackward() {
-        val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
-        if (prev != pagerState.currentPage) {
-            haptics.tick()
-            scope.launch { pagerState.animateScrollToPage(prev) }
+        val base = pendingTargetSlot ?: pagerState.currentPage
+        val prev = (base - 1).coerceAtLeast(0)
+        if (prev != base) {
+            animateToSlot(prev)
         }
     }
 
@@ -1321,10 +1366,14 @@ private fun VerticalMangaReader(
     var lastReportedIndex by remember {
         mutableStateOf(currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
     }
+    var pendingTargetIndex by remember(pages.size) { mutableStateOf<Int?>(null) }
+    var stepScrollJob by remember(pages.size) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(currentPageIndex, pages.size) {
         val target = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
         if (target != lastReportedIndex && target != listState.firstVisibleItemIndex) {
+            stepScrollJob?.cancel()
+            pendingTargetIndex = null
             lastReportedIndex = target
             listState.scrollToItem(target)
         }
@@ -1387,14 +1436,25 @@ private fun VerticalMangaReader(
 
     LaunchedEffect(volumeKeyDispatcher, pages) {
         volumeKeyDispatcher.events.collect { event ->
-            val current = listState.firstVisibleItemIndex
+            if (pages.isEmpty()) return@collect
+            val base = pendingTargetIndex ?: listState.firstVisibleItemIndex
             val target = when (event) {
-                VolumeKeyEvent.VOLUME_DOWN -> (current + 1).coerceAtMost(pages.lastIndex)
-                VolumeKeyEvent.VOLUME_UP -> (current - 1).coerceAtLeast(0)
+                VolumeKeyEvent.VOLUME_DOWN -> (base + 1).coerceAtMost(pages.lastIndex)
+                VolumeKeyEvent.VOLUME_UP -> (base - 1).coerceAtLeast(0)
             }
-            if (target != current) {
+            if (target != base) {
+                pendingTargetIndex = target
                 haptics.tick()
-                scope.launch { listState.animateScrollToItem(target) }
+                stepScrollJob?.cancel()
+                stepScrollJob = scope.launch {
+                    try {
+                        listState.animateScrollToItem(target)
+                    } finally {
+                        if (pendingTargetIndex == target) {
+                            pendingTargetIndex = null
+                        }
+                    }
+                }
             }
         }
     }

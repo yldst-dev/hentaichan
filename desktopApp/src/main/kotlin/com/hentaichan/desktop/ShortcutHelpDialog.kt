@@ -50,7 +50,7 @@ fun ShortcutHelpDialog(
         ShortcutGroup(
             title = "뷰어 조작",
             items = listOf(
-                "← / → 또는 A / D" to "이전 · 다음 페이지 이동",
+                "← / → 또는 A / D" to "좌우 페이지 이동 (읽기 방향 반영)",
                 "Space / ⇧Space" to "다음 · 이전 페이지 이동",
                 "↑ / ↓ 또는 W / S" to "세로 스크롤 · 확대 상태 패닝",
                 "Home / End" to "첫 페이지 · 마지막 페이지 이동",
