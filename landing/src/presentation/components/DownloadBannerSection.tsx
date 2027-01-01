@@ -15,12 +15,12 @@ export function DownloadBannerSection({ release }: DownloadBannerSectionProps) {
         <ExpressiveButton
           variant="filled"
           size="lg"
-          href={release.releasePageUrl}
+          href={release.repositoryUrl}
           target="_blank"
           rel="noreferrer"
           className="shrink-0"
         >
-          <span>GitHub에서 내려받기</span>
+          <span>Github Repository 보기</span>
           <ArrowUpRight className="h-5 w-5" aria-hidden="true" />
         </ExpressiveButton>
       </div>

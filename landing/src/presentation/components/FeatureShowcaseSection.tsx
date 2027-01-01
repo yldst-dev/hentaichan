@@ -83,22 +83,20 @@ export function FeatureShowcaseSection({
         </div>
 
         <div className="mt-8 grid grid-cols-1 items-stretch gap-8 rounded-[32px] border border-[var(--md-outline-variant)]/55 bg-[var(--md-surface-container-low)] p-6 sm:p-10 lg:grid-cols-12 lg:gap-12">
-          <div className="lg:col-span-8">
-            <div className="expressive-media-frame overflow-hidden border border-[var(--md-outline-variant)]/45 bg-[#EFEBF2]">
-              <div className="aspect-[16/9] w-full overflow-hidden">
-                <AnimatePresence mode="wait">
-                  <motion.img
-                    key={activeFeature.id}
-                    src={activeFeature.imagePath}
-                    alt={activeFeature.imageAlt}
-                    initial={{ opacity: 0, scale: 1.03 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ scale: spatialSpring, opacity: effectsSpring }}
-                    className="h-full w-full object-cover object-center"
-                  />
-                </AnimatePresence>
-              </div>
+          <div className="lg:col-span-8 flex items-center">
+            <div className="aspect-[1768/964] w-full">
+              <AnimatePresence mode="wait">
+                <motion.img
+                  key={activeFeature.id}
+                  src={activeFeature.imagePath}
+                  alt={activeFeature.imageAlt}
+                  initial={{ opacity: 0, scale: 0.985 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ scale: spatialSpring, opacity: effectsSpring }}
+                  className="block h-full w-full object-contain"
+                />
+              </AnimatePresence>
             </div>
           </div>
 

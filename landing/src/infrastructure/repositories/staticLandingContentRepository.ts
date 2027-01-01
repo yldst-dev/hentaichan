@@ -21,8 +21,8 @@ export class StaticLandingContentRepository implements LandingContentRepository 
           expressiveShape: "clover4Leaf",
           headline: "어디서나 부드러운 읽기",
           summary: "양면 보기, 세로 스크롤, 여백 자르기까지 자연스럽게 이어집니다.",
-          imagePath: "/images/hentaichan/feature-viewer.jpg",
-          imageAlt: "양면으로 펼쳐진 도자기 페이지와 회전 다이얼, 유리 확대경 장면",
+          imagePath: "/images/hentaichan/feature-viewer.png",
+          imageAlt: "양면 보기와 하단 썸네일 바, 읽기 모드 전환 버튼이 표시된 HentaiChan 뷰어 화면 목업",
           specs: [
             {
               title: "4가지 읽기 방식",
@@ -44,8 +44,8 @@ export class StaticLandingContentRepository implements LandingContentRepository 
           expressiveShape: "softBurst",
           headline: "말풍선 위 바로 번역",
           summary: "대사를 자동으로 찾아 원문 위에 자연스럽게 번역문을 얹어줍니다.",
-          imagePath: "/images/hentaichan/feature-translation.jpg",
-          imageAlt: "투명 유리 말풍선 세 개와 연산 블록이 놓인 스튜디오 장면",
+          imagePath: "/images/hentaichan/feature-translation.png",
+          imageAlt: "추상 만화 컷 위 말풍선에 한국어 번역문이 자동으로 덮인 HentaiChan 번역 화면 목업",
           specs: [
             {
               title: "자동 말풍선 감지와 글자 인식",
@@ -67,8 +67,8 @@ export class StaticLandingContentRepository implements LandingContentRepository 
           expressiveShape: "cookie9Sided",
           headline: "우회 설정 없이 바로 열기",
           summary: "내장 DoH와 SNI 우회, 오프라인 한글 태그 사전으로 막힘없이 찾습니다.",
-          imagePath: "/images/hentaichan/feature-network.jpg",
-          imageAlt: "반투명 유리 고리를 통과하는 알루미늄 경로 조형물",
+          imagePath: "/images/hentaichan/feature-network.png",
+          imageAlt: "검색창과 언어 및 태그 필터, 카드 목록이 배치된 HentaiChan 탐색 화면 목업",
           specs: [
             {
               title: "내장 네트워크 우회",
@@ -90,8 +90,8 @@ export class StaticLandingContentRepository implements LandingContentRepository 
           expressiveShape: "arch",
           headline: "안전하게 보관하고 이어보기",
           summary: "오프라인 저장, WebDAV 동기화, 기기 암호화로 서재를 지켜줍니다.",
-          imagePath: "/images/hentaichan/feature-library.jpg",
-          imageAlt: "도자기 아카이브 폴더 세 개와 잠금 큐브, 유리 구름 조형물",
+          imagePath: "/images/hentaichan/feature-library.png",
+          imageAlt: "북마크 탭과 폴더 필터, 카드형 서재 목록이 표시된 HentaiChan 서재 화면 목업",
           specs: [
             {
               title: "폴더 북마크와 오프라인 저장",

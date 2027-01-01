@@ -106,10 +106,6 @@ h3 {
   font-feature-settings: "pnum" on, "kern" on;
 }
 
-.expressive-media-frame {
-  border-radius: 36px 24px 36px 24px;
-}
-
 .m3-state-layer {
   position: relative;
   overflow: hidden;
