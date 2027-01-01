@@ -1,5 +1,6 @@
 package com.hentaichan.app.platform
 
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 sealed interface ExternalImportWorkState {
@@ -11,6 +12,7 @@ sealed interface ExternalImportWorkState {
 
 interface BackgroundWorkScheduler {
     val externalImportState: StateFlow<ExternalImportWorkState>
+    val preTranslateNotices: SharedFlow<String>
     fun enqueueDownload(galleryId: Long, wifiOnly: Boolean)
     fun cancelDownload(galleryId: Long)
     fun enqueuePreTranslate(galleryId: Long)

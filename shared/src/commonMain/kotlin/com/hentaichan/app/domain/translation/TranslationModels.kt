@@ -1,6 +1,41 @@
 package com.hentaichan.app.domain.translation
 
+import com.hentaichan.app.domain.model.GalleryTag
 import kotlinx.serialization.Serializable
+
+class AlreadyInTargetLanguageException(
+    message: String = "이미 한국어 작품이어서 번역을 취소했습니다.",
+) : Exception(message)
+
+object GalleryLanguageGuard {
+    private val KOREAN_TAG_NAMES = setOf("korean", "ko", "kor", "한국어")
+
+    fun isTargetLanguageGallery(tags: List<GalleryTag>): Boolean {
+        return tags.any {
+            it.namespace.equals("language", ignoreCase = true) &&
+                it.name.trim().lowercase() in KOREAN_TAG_NAMES
+        }
+    }
+
+    fun isPredominantlyTargetLanguageText(text: String): Boolean {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return false
+        var hangul = 0
+        var foreign = 0
+        for (ch in cleaned) {
+            val code = ch.code
+            when {
+                code in 0xAC00..0xD7A3 || code in 0x1100..0x11FF || code in 0x3130..0x318F -> hangul++
+                code in 0x3040..0x309F || code in 0x30A0..0x30FF || code in 0xFF66..0xFF9F -> foreign++
+                code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF -> foreign++
+                ch in 'A'..'Z' || ch in 'a'..'z' -> foreign++
+            }
+        }
+        if (hangul == 0) return false
+        if (foreign == 0) return true
+        return hangul >= 2 && hangul * 2 >= (hangul + foreign)
+    }
+}
 
 enum class TranslationBackendMode(val shortLabel: String) {
     LOCAL_ON_DEVICE("로컬 온디바이스"),

@@ -2,6 +2,7 @@ package com.hentaichan.app.platform
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.hentaichan.app.domain.model.ReadMode
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,17 +40,33 @@ sealed interface AppShortcutEvent {
 }
 
 class ShortcutDispatcher {
-    private val _events = MutableSharedFlow<AppShortcutEvent>(extraBufferCapacity = 32)
+    private val _events = MutableSharedFlow<AppShortcutEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<AppShortcutEvent> = _events.asSharedFlow()
 
+    private val viewerActiveCount = AtomicInteger(0)
     private val _viewerActiveState = MutableStateFlow(false)
     val viewerActiveState: StateFlow<Boolean> = _viewerActiveState.asStateFlow()
 
     var isViewerActive: Boolean
         get() = _viewerActiveState.value
         set(value) {
+            viewerActiveCount.set(if (value) 1 else 0)
             _viewerActiveState.value = value
         }
+
+    fun enterViewer() {
+        if (viewerActiveCount.incrementAndGet() > 0) {
+            _viewerActiveState.value = true
+        }
+    }
+
+    fun exitViewer() {
+        val remaining = viewerActiveCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        _viewerActiveState.value = remaining > 0
+    }
 
     private val focusedTextFieldCount = AtomicInteger(0)
 

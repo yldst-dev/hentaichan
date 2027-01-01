@@ -22,10 +22,10 @@ object MangaTranslationPromptCodec {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     val systemPrompt: String =
-        "Translate comic lines faithfully into concise natural colloquial Korean. Return ONLY JSON {\"1\":\"...\"}."
+        "Translate comic lines faithfully into concise natural colloquial Korean. If the readable speech bubbles are already written in Korean (the target language), do NOT translate and return ONLY {\"already_target_language\": true}. Otherwise return ONLY JSON {\"1\":\"...\"}."
 
     val visionBubbleSystemPrompt: String =
-        "You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. Read the text inside each numbered bubble and translate it faithfully into concise, natural colloquial Korean matching tone, register, exclamations, and SFX without censoring or softening. Return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. Omit any bubble that contains no readable text."
+        "You are a professional manga translator. The image contains numbered speech-bubble crops labeled #1, #2, etc. Read the text inside each numbered bubble and translate it faithfully into concise, natural colloquial Korean matching tone, register, exclamations, and SFX without censoring or softening. If the readable speech bubbles are already written in Korean (the target language), do NOT translate and return ONLY {\"already_target_language\": true}. Otherwise return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. Omit any bubble that contains no readable text or is already in Korean."
 
     fun buildSystemPrompt(
         tone: TranslationTone = TranslationTone.NATURAL,
@@ -35,7 +35,7 @@ object MangaTranslationPromptCodec {
         val sb = StringBuilder()
         sb.append("Translate comic lines faithfully into ")
         sb.append(tone.promptInstruction)
-        sb.append(". Return ONLY JSON {\"1\":\"...\"}.")
+        sb.append(". If the readable speech bubbles are already written in Korean (the target language), do NOT translate and return ONLY {\"already_target_language\": true}. Otherwise return ONLY JSON {\"1\":\"...\"}.")
         appendGlossaryAndCustom(sb, glossary, customPromptSuffix)
         return sb.toString()
     }
@@ -50,8 +50,9 @@ object MangaTranslationPromptCodec {
         sb.append("Read the text inside each numbered bubble and translate it faithfully into ")
         sb.append(tone.promptInstruction)
         sb.append(" without censoring or softening. ")
-        sb.append("Return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. ")
-        sb.append("Omit any bubble that contains no readable text.")
+        sb.append("If the readable speech bubbles are already written in Korean (the target language), do NOT translate and return ONLY {\"already_target_language\": true}. ")
+        sb.append("Otherwise return ONLY a JSON object mapping each bubble number string to {\"o\":\"original text\",\"t\":\"Korean translation\"}, e.g. {\"1\":{\"o\":\"...\",\"t\":\"...\"}}. ")
+        sb.append("Omit any bubble that contains no readable text or is already in Korean.")
         appendGlossaryAndCustom(sb, glossary, customPromptSuffix)
         return sb.toString()
     }
@@ -197,6 +198,40 @@ object MangaTranslationPromptCodec {
         rawOutput: String,
         expectedIds: List<Int>,
     ): Map<Int, String> = parseBatchRichResponse(rawOutput, expectedIds).mapValues { it.value.translated }
+
+    fun isAlreadyTargetLanguageResponse(rawOutput: String): Boolean {
+        val cleaned = stripThinkingAndFences(rawOutput)
+        val jsonSlice = extractFirstJsonObject(cleaned) ?: return false
+        val element = runCatching { json.parseToJsonElement(jsonSlice) }.getOrNull() as? JsonObject
+            ?: return false
+        val flag = (element["already_target_language"] as? JsonPrimitive)?.contentOrNull
+            ?: (element["already_korean"] as? JsonPrimitive)?.contentOrNull
+        if (flag.equals("true", ignoreCase = true)) return true
+        val reason = (element["cancel"] as? JsonPrimitive)?.contentOrNull
+            ?: (element["skip_reason"] as? JsonPrimitive)?.contentOrNull
+        return reason.equals("already_target_language", ignoreCase = true) ||
+            reason.equals("already_korean", ignoreCase = true)
+    }
+
+    fun areParsedOriginalsTargetLanguage(parsed: Map<Int, ParsedBubbleTranslation>): Boolean {
+        val originals = parsed.values.map { it.original.trim() }.filter { it.isNotEmpty() }
+        if (originals.isEmpty()) return false
+        var targetMatches = 0
+        var totalHangul = 0
+        for (orig in originals) {
+            for (ch in orig) {
+                val code = ch.code
+                if (code in 0x3040..0x30FF || code in 0xFF66..0xFF9F) return false
+                if (code in 0xAC00..0xD7A3 || code in 0x1100..0x11FF || code in 0x3130..0x318F) {
+                    totalHangul++
+                }
+            }
+            if (GalleryLanguageGuard.isPredominantlyTargetLanguageText(orig)) {
+                targetMatches++
+            }
+        }
+        return totalHangul >= 2 && targetMatches * 10 >= originals.size * 7
+    }
 
     fun stripThinkingAndFences(raw: String): String {
         return raw

@@ -171,6 +171,7 @@ import com.hentaichan.app.presentation.common.formatByteSize
 import com.hentaichan.app.presentation.common.shortKoreanLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
 import com.hentaichan.app.presentation.theme.HentaiChanTheme
+import com.hentaichan.app.presentation.translation.TranslationSetupSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -244,14 +245,19 @@ fun ViewerScreen(
         0f
     }
 
-    DisposableEffect(environment, shortcutDispatcher, uiState.readerSettings.keepScreenOn) {
+    DisposableEffect(shortcutDispatcher, viewModel.volumeKeyDispatcher) {
+        viewModel.volumeKeyDispatcher.enterViewer()
+        shortcutDispatcher.enterViewer()
+        onDispose {
+            viewModel.volumeKeyDispatcher.exitViewer()
+            shortcutDispatcher.exitViewer()
+        }
+    }
+
+    DisposableEffect(environment, uiState.readerSettings.keepScreenOn) {
         environment.setKeepScreenOn(uiState.readerSettings.keepScreenOn)
-        viewModel.volumeKeyDispatcher.isViewerActive = true
-        shortcutDispatcher.isViewerActive = true
         onDispose {
             environment.setKeepScreenOn(false)
-            viewModel.volumeKeyDispatcher.isViewerActive = false
-            shortcutDispatcher.isViewerActive = false
             environment.setSystemBarsVisible(true)
         }
     }
@@ -816,8 +822,15 @@ private fun ViewerDialogsHost(
     onBack: () -> Unit,
 ) {
     if (uiState.isModelSetupSheetOpen) {
-        LocalTranslationSetupSheet(
-            uiState = uiState,
+        TranslationSetupSheet(
+            translationSettings = uiState.translationSettings,
+            deviceAcceleratorInfo = uiState.deviceAcceleratorInfo,
+            modelInstallStatus = uiState.modelInstallStatus,
+            embeddedGatewayState = uiState.embeddedGatewayState,
+            codexLoginState = uiState.codexLoginState,
+            codexAvailableModels = uiState.codexAvailableModels,
+            isLoadingCodexModels = uiState.isLoadingCodexModels,
+            codexModelsError = uiState.codexModelsError,
             onSelectBackendMode = { onIntent(ViewerIntent.SelectTranslationBackendMode(it)) },
             onSelectGatewaySource = { onIntent(ViewerIntent.SelectCodexGatewaySource(it)) },
             onStartCodexLogin = { onIntent(ViewerIntent.StartCodexOAuthLogin) },
@@ -1024,6 +1037,7 @@ private fun PagedMangaReader(
         val slot = safeSlots[slotIndex]
         ZoomableSlotView(
             slot = slot,
+            isCurrentSlot = slotIndex == pagerState.currentPage,
             pages = pages,
             doublePageLtr = doublePageLtr,
             autoCrop = autoCrop,
@@ -1051,6 +1065,7 @@ private fun PagedMangaReader(
 @Composable
 private fun ZoomableSlotView(
     slot: PageSlot,
+    isCurrentSlot: Boolean,
     pages: List<GalleryPage>,
     doublePageLtr: Boolean,
     autoCrop: Boolean,
@@ -1080,27 +1095,40 @@ private fun ZoomableSlotView(
     val latestPageTranslations by rememberUpdatedState(pageTranslations)
     val latestTranslationVisible by rememberUpdatedState(isTranslationVisible)
     val shortcutDispatcher = LocalShortcutDispatcher.current
+    val latestIsCurrentSlot by rememberUpdatedState(isCurrentSlot)
+    var shortcutAnimJob by remember(slot) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(shortcutDispatcher, slot) {
         shortcutDispatcher.events.collect { event ->
+            if (!latestIsCurrentSlot) return@collect
             when (event) {
                 is AppShortcutEvent.ViewerZoomDelta -> {
                     val nextScale = (scaleAnim.value * event.factor).coerceIn(1f, 4f)
-                    scaleAnim.animateTo(nextScale, tween(140))
-                    if (nextScale <= 1.01f) {
-                        offsetXAnim.animateTo(0f, tween(140))
-                        offsetYAnim.animateTo(0f, tween(140))
+                    shortcutAnimJob?.cancel()
+                    shortcutAnimJob = scope.launch {
+                        launch { scaleAnim.animateTo(nextScale, tween(140)) }
+                        if (nextScale <= 1.01f) {
+                            launch { offsetXAnim.animateTo(0f, tween(140)) }
+                            launch { offsetYAnim.animateTo(0f, tween(140)) }
+                        }
                     }
                 }
                 AppShortcutEvent.ViewerZoomReset -> {
-                    scaleAnim.animateTo(1f, tween(160))
-                    offsetXAnim.animateTo(0f, tween(160))
-                    offsetYAnim.animateTo(0f, tween(160))
+                    shortcutAnimJob?.cancel()
+                    shortcutAnimJob = scope.launch {
+                        launch { scaleAnim.animateTo(1f, tween(160)) }
+                        launch { offsetXAnim.animateTo(0f, tween(160)) }
+                        launch { offsetYAnim.animateTo(0f, tween(160)) }
+                    }
                 }
                 is AppShortcutEvent.ViewerVerticalScroll -> {
                     if (scaleAnim.value > 1.05f) {
                         val maxY = (containerSize.height * (scaleAnim.value - 1f)) / 2f
-                        offsetYAnim.animateTo((offsetYAnim.value - event.deltaPx).coerceIn(-maxY, maxY), tween(100))
+                        val targetY = (offsetYAnim.value - event.deltaPx).coerceIn(-maxY, maxY)
+                        shortcutAnimJob?.cancel()
+                        shortcutAnimJob = scope.launch {
+                            offsetYAnim.animateTo(targetY, tween(100))
+                        }
                     }
                 }
                 else -> Unit
@@ -1392,34 +1420,36 @@ private fun VerticalMangaReader(
         if (!isAutoScrolling) return@LaunchedEffect
         var lastNanos = 0L
         while (isAutoScrolling) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos == 0L) {
-                    lastNanos = frameNanos
-                    return@withFrameNanos
-                }
-                val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            val frameNanos = withFrameNanos { it }
+            if (lastNanos == 0L) {
                 lastNanos = frameNanos
-                val deltaPx = autoScrollSpeed * dt
-                scope.launch {
-                    if (listState.canScrollForward) {
-                        listState.scrollBy(deltaPx)
-                    } else {
-                        onReachEnd()
-                    }
-                }
+                continue
+            }
+            val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            lastNanos = frameNanos
+            val deltaPx = autoScrollSpeed * dt
+            if (listState.canScrollForward) {
+                listState.dispatchRawDelta(deltaPx)
+            } else {
+                onReachEnd()
+                break
             }
         }
     }
 
     val vertShortcutDispatcher = LocalShortcutDispatcher.current
+    var keyScrollJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(vertShortcutDispatcher) {
         vertShortcutDispatcher.events.collect { event ->
             when (event) {
                 is AppShortcutEvent.ViewerVerticalScroll -> {
-                    listState.animateScrollBy(
-                        event.deltaPx,
-                        tween(durationMillis = 160, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                    )
+                    keyScrollJob?.cancel()
+                    keyScrollJob = scope.launch {
+                        listState.animateScrollBy(
+                            event.deltaPx,
+                            tween(durationMillis = 160, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                        )
+                    }
                 }
                 is AppShortcutEvent.ViewerZoomDelta -> {
                     verticalScale = (verticalScale * event.factor).coerceIn(1f, 3f)
@@ -2512,359 +2542,4 @@ private data class StatusPillSpec(
     val onClick: (() -> Unit)?,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LocalTranslationSetupSheet(
-    uiState: ViewerUiState,
-    onSelectBackendMode: (TranslationBackendMode) -> Unit,
-    onSelectGatewaySource: (CodexGatewaySource) -> Unit,
-    onStartCodexLogin: () -> Unit,
-    onCancelCodexLogin: () -> Unit,
-    onSelectCodexModel: (String) -> Unit,
-    onSaveOpenRouterApiKey: (String) -> Unit,
-    onRefreshCodexModels: (String?, String?) -> Unit,
-    onSaveCodexConfig: (String, String, String, CodexWireApi) -> Unit,
-    onSelectProfile: (LocalModelProfile) -> Unit,
-    onStartDownload: () -> Unit,
-    onCancelDownload: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    val haptics = LocalAppHaptics.current
-    val isCodexMode = uiState.translationSettings.backendMode == TranslationBackendMode.CODEX_GATEWAY
 
-    fun dismissSmoothly() {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = if (isCodexMode) "비전 API 번역 설정" else "로컬 번역 모델 설치 (NPU · GPU)",
-                style = MaterialTheme.typography.titleLarge,
-            )
-
-            ExpressiveConnectedToggleGroup(
-                options = TranslationBackendMode.entries,
-                selected = uiState.translationSettings.backendMode,
-                labelProvider = { it.shortLabel },
-                onSelect = onSelectBackendMode,
-            )
-
-            if (isCodexMode) {
-                val gatewaySource = uiState.translationSettings.codexGatewaySource
-                Text(
-                    text = "말풍선만 탐지(11MB)해 크롭 이미지로 비전 모델에 전송합니다. OCR과 로컬 LLM 없이 빠르고 원본 그림은 보내지 않습니다.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ExpressiveConnectedToggleGroup(
-                    options = CodexGatewaySource.entries,
-                    selected = gatewaySource,
-                    labelProvider = { it.shortLabel },
-                    onSelect = onSelectGatewaySource,
-                )
-
-                var codexUrl by remember(uiState.translationSettings.codexGatewayUrl) {
-                    mutableStateOf(uiState.translationSettings.codexGatewayUrl)
-                }
-                var codexApiKey by remember(uiState.translationSettings.codexApiKey) {
-                    mutableStateOf(uiState.translationSettings.codexApiKey)
-                }
-                var openRouterApiKey by remember(uiState.translationSettings.openRouterApiKey) {
-                    mutableStateOf(uiState.translationSettings.openRouterApiKey)
-                }
-                var codexWireApi by remember(uiState.translationSettings.codexWireApi) {
-                    mutableStateOf(uiState.translationSettings.codexWireApi)
-                }
-
-                when (gatewaySource) {
-                    CodexGatewaySource.EMBEDDED -> {
-                        val gw = uiState.embeddedGatewayState
-                        Surface(
-                            shape = ExpressiveShapeTokens.Pill,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                        ) {
-                            Text(
-                                text = if (gw is EmbeddedGatewayState.Running) {
-                                    "내장 게이트웨이 실행 중 · ${gw.baseUrl}"
-                                } else {
-                                    "내장 게이트웨이 자동 시작"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                        if (uiState.translationSettings.codexOAuthSignedIn) {
-                            Surface(
-                                shape = ExpressiveShapeTokens.Pill,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                            ) {
-                                Text(
-                                    text = "연결됨: ${uiState.translationSettings.codexOAuthEmail.ifBlank { "OpenAI Codex" }}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        } else if (uiState.codexLoginState is CodexLoginState.WaitingForBrowser || uiState.codexLoginState is CodexLoginState.ExchangingToken) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.tick()
-                                    onCancelCodexLogin()
-                                },
-                                shape = ExpressiveShapeTokens.Pill,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("로그인 대기 취소")
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    haptics.confirm()
-                                    onStartCodexLogin()
-                                },
-                                shape = ExpressiveShapeTokens.Pill,
-                                elevation = ShadowlessDefaults.buttonElevation(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                            ) {
-                                Text("OpenAI Codex 로그인")
-                            }
-                        }
-                    }
-                    CodexGatewaySource.OPENROUTER -> {
-                        OutlinedTextField(
-                            value = openRouterApiKey,
-                            onValueChange = { openRouterApiKey = it },
-                            label = { Text("OpenRouter API 키") },
-                            placeholder = { Text("sk-or-v1-...") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.confirm()
-                                onSaveOpenRouterApiKey(openRouterApiKey)
-                            },
-                            enabled = openRouterApiKey.isNotBlank(),
-                            shape = ExpressiveShapeTokens.Pill,
-                            elevation = ShadowlessDefaults.buttonElevation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                        ) {
-                            Text("API 키 저장 및 모델 불러오기")
-                        }
-                    }
-                    CodexGatewaySource.EXTERNAL -> {
-                        OutlinedTextField(
-                            value = codexUrl,
-                            onValueChange = { codexUrl = it },
-                            label = { Text("외부 게이트웨이 주소") },
-                            placeholder = { Text("http://192.168.0.10:8317/v1") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = codexApiKey,
-                            onValueChange = { codexApiKey = it },
-                            label = { Text("API 키 / 토큰 (선택)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                val canSelectModel = when (gatewaySource) {
-                    CodexGatewaySource.EMBEDDED -> uiState.translationSettings.codexOAuthSignedIn
-                    CodexGatewaySource.OPENROUTER -> uiState.translationSettings.openRouterApiKey.isNotBlank()
-                    CodexGatewaySource.EXTERNAL ->
-                        codexUrl.trim().startsWith("http://") || codexUrl.trim().startsWith("https://")
-                }
-                CodexModelDropdown(
-                    selectedModelId = uiState.translationSettings.activeVisionModel,
-                    models = uiState.codexAvailableModels,
-                    isEnabled = canSelectModel,
-                    isLoading = uiState.isLoadingCodexModels,
-                    placeholderText = when (gatewaySource) {
-                        CodexGatewaySource.EMBEDDED -> "OpenAI 로그인 후 모델 목록이 표시됩니다"
-                        CodexGatewaySource.OPENROUTER -> "OpenRouter API 키 저장 후 모델 목록이 표시됩니다"
-                        CodexGatewaySource.EXTERNAL -> "게이트웨이 저장 후 모델 목록을 불러옵니다"
-                    },
-                    errorMessage = uiState.codexModelsError,
-                    onSelectModel = onSelectCodexModel,
-                    onRefreshModels = {
-                        when (gatewaySource) {
-                            CodexGatewaySource.EMBEDDED -> onRefreshCodexModels(null, null)
-                            CodexGatewaySource.OPENROUTER -> onRefreshCodexModels(null, openRouterApiKey)
-                            CodexGatewaySource.EXTERNAL -> onRefreshCodexModels(codexUrl, codexApiKey)
-                        }
-                    },
-                )
-                if (gatewaySource == CodexGatewaySource.EXTERNAL) {
-                    ExpressiveConnectedToggleGroup(
-                        options = CodexWireApi.entries,
-                        selected = codexWireApi,
-                        labelProvider = { it.shortLabel },
-                        onSelect = { codexWireApi = it },
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            haptics.confirm()
-                            onSaveCodexConfig(codexUrl, codexApiKey, uiState.translationSettings.codexModel, codexWireApi)
-                        },
-                        enabled = codexUrl.isNotBlank(),
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        Text("게이트웨이 설정 저장")
-                    }
-                }
-            } else {
-                Text(
-                    text = "LiteRT-LM 가속(NPU → GPU → YNNPACK)과 RT-DETR NNAPI로 기기 안에서 빠르게 번역합니다.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                uiState.deviceAcceleratorInfo?.let { info ->
-                    Surface(
-                        shape = ExpressiveShapeTokens.Pill,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = "${info.socFamily.displayLabel} · ${info.recommendedLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-
-                val selectableProfiles = listOf(
-                    LocalModelProfile.QWEN3_0_6B_FAST,
-                    LocalModelProfile.QWEN3_1_7B_BALANCED,
-                    LocalModelProfile.NPU_NATIVE,
-                )
-                val selectedForSheet = uiState.translationSettings.selectedProfile
-                    .takeIf { it in selectableProfiles } ?: LocalModelProfile.QWEN3_0_6B_FAST
-
-                ExpressiveConnectedToggleGroup(
-                    options = selectableProfiles,
-                    selected = selectedForSheet,
-                    labelProvider = { it.displayName },
-                    onSelect = onSelectProfile,
-                )
-
-                Text(
-                    text = uiState.translationSettings.selectedProfile.description,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            when (val status = uiState.modelInstallStatus) {
-                is ModelInstallStatus.Downloading -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "${status.currentLabel} · ${(status.progress * 100f).toInt()}% (${formatByteSize(status.downloadedBytes)} / ${formatByteSize(status.totalBytes)})",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        LinearProgressIndicator(
-                            progress = { status.progress },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptics.tick()
-                            onCancelDownload()
-                        },
-                        shape = ExpressiveShapeTokens.Pill,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        Text("다운로드 취소")
-                    }
-                }
-                is ModelInstallStatus.Error -> {
-                    Text(
-                        text = status.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Button(
-                        onClick = {
-                            haptics.confirm()
-                            onStartDownload()
-                        },
-                        shape = ExpressiveShapeTokens.Pill,
-                        elevation = ShadowlessDefaults.buttonElevation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                    ) {
-                        Text("다시 다운로드")
-                    }
-                }
-                else -> {
-                    val missingBytes = (status as? ModelInstallStatus.NotInstalled)?.missingBytes ?: 0L
-                    if (missingBytes > 0L) {
-                        val buttonText = if (isCodexMode) {
-                            "말풍선 탐지기 설치 (${formatByteSize(missingBytes)})"
-                        } else {
-                            "모델 다운로드 시작 (${formatByteSize(missingBytes)})"
-                        }
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                onStartDownload()
-                            },
-                            shape = ExpressiveShapeTokens.Pill,
-                            elevation = ShadowlessDefaults.buttonElevation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp),
-                        ) {
-                            Text(buttonText)
-                        }
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = { dismissSmoothly() },
-                shape = ExpressiveShapeTokens.Pill,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("닫기")
-            }
-
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}

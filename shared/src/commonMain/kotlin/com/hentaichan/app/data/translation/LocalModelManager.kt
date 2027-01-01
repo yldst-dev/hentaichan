@@ -109,6 +109,25 @@ class LocalModelManager(
         return File(modelsDir(), fileName)
     }
 
+    fun missingSetupMessage(settings: LocalTranslationSettings): String {
+        return if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
+            when (settings.codexGatewaySource) {
+                com.hentaichan.app.domain.translation.CodexGatewaySource.EMBEDDED ->
+                    "말풍선 탐지 모델(11MB) 설치와 OpenAI Codex 로그인이 필요합니다."
+                com.hentaichan.app.domain.translation.CodexGatewaySource.OPENROUTER ->
+                    "말풍선 탐지 모델(11MB) 설치와 OpenRouter API 키 입력이 필요합니다."
+                com.hentaichan.app.domain.translation.CodexGatewaySource.EXTERNAL ->
+                    "말풍선 탐지 모델(11MB) 설치와 외부 게이트웨이 설정이 필요합니다."
+            }
+        } else {
+            if (settings.selectedProfile == LocalModelProfile.CUSTOM_LOCAL) {
+                "직접 지정한 로컬 번역 모델 파일이 설정되지 않았습니다."
+            } else {
+                "번역 모델이 설정되지 않았습니다. 로컬 모델을 설치하거나 비전 API를 설정해 주세요."
+            }
+        }
+    }
+
     fun isProfileReady(settings: LocalTranslationSettings): Boolean {
         if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
             return isArtifactInstalled(LocalTranslationCatalog.DETECTOR) && settings.hasValidCodexConfig

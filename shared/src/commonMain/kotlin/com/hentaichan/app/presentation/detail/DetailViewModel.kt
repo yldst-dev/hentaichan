@@ -9,6 +9,7 @@ import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
 import com.hentaichan.app.data.repository.PendingDeletionKind
 import com.hentaichan.app.data.repository.PendingUndoBanner
+import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.worker.OfflineStorageManager
 import com.hentaichan.app.domain.model.BlacklistType
 import com.hentaichan.app.domain.model.BookmarkFolder
@@ -20,6 +21,7 @@ import com.hentaichan.app.domain.model.OfflineGallerySummary
 import com.hentaichan.app.domain.model.ServerConfig
 import com.hentaichan.app.domain.search.TagChipState
 import com.hentaichan.app.domain.search.TagFallbackTranslator
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
 import com.hentaichan.app.presentation.common.SearchSessionStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -48,6 +51,8 @@ data class DetailUiState(
     val undoBanner: PendingUndoBanner? = null,
     val selectedTagForMenu: GalleryTag? = null,
     val isBookmarkSheetOpen: Boolean = false,
+    val isTranslationSetupOpen: Boolean = false,
+    val translationSetupErrorMessage: String? = null,
     val isIncognitoMode: Boolean = false,
     val errorMessage: String? = null,
 ) {
@@ -71,6 +76,8 @@ sealed interface DetailIntent {
     data object BookmarkArtist : DetailIntent
     data class BookmarkTargetTag(val tag: GalleryTag) : DetailIntent
     data object StartPreTranslate : DetailIntent
+    data object DismissTranslationSetup : DetailIntent
+    data object OnTranslationSetupReady : DetailIntent
     data object ToggleDownload : DetailIntent
     data object DeleteDownload : DetailIntent
     data object UndoPendingDeletion : DetailIntent
@@ -90,6 +97,7 @@ class DetailViewModel(
     private val offlineStorageManager: OfflineStorageManager,
     private val pendingDeletionCoordinator: PendingDeletionCoordinator,
     private val searchSessionStore: SearchSessionStore,
+    private val localModelManager: LocalModelManager,
 ) : ViewModel() {
 
     private val initialGalleryId: Long = savedStateHandle.get<Long>("galleryId") ?: 0L
@@ -121,8 +129,13 @@ class DetailViewModel(
         }
         activeGalleryId.value = targetGalleryId
         _uiState.update {
+            val switchingGallery = it.detail?.gallery?.id != targetGalleryId
             it.copy(
                 galleryId = targetGalleryId,
+                isLoading = if (switchingGallery) true else it.isLoading,
+                detail = if (switchingGallery) null else it.detail,
+                localizedTags = if (switchingGallery) emptyMap() else it.localizedTags,
+                errorMessage = if (switchingGallery) null else it.errorMessage,
                 selectedTagForMenu = null,
                 isBookmarkSheetOpen = false,
             )
@@ -293,11 +306,45 @@ class DetailViewModel(
             }
             DetailIntent.StartPreTranslate -> {
                 if (currentId > 0L) {
-                    offlineStorageManager.enqueuePreTranslate(currentId)
                     viewModelScope.launch {
+                        val settings = settingsRepository.localTranslationSettings.first()
+                        if (!localModelManager.isProfileReady(settings)) {
+                            val reason = localModelManager.missingSetupMessage(settings)
+                            _uiState.update {
+                                it.copy(
+                                    isTranslationSetupOpen = true,
+                                    translationSetupErrorMessage = reason,
+                                )
+                            }
+                            _effects.emit(DetailEffect.ShowMessage(reason))
+                            return@launch
+                        }
+                        val detail = _uiState.value.detail
+                        if (detail != null && GalleryLanguageGuard.isTargetLanguageGallery(detail.gallery.tags)) {
+                            _effects.emit(DetailEffect.ShowMessage("이미 한국어 작품이어서 사전 번역을 취소했습니다."))
+                            return@launch
+                        }
+                        offlineStorageManager.enqueuePreTranslate(currentId)
                         _effects.emit(DetailEffect.ShowMessage("전체 페이지 사전 번역을 백그라운드에서 시작합니다."))
                     }
                 }
+            }
+            DetailIntent.DismissTranslationSetup -> {
+                _uiState.update {
+                    it.copy(
+                        isTranslationSetupOpen = false,
+                        translationSetupErrorMessage = null,
+                    )
+                }
+            }
+            DetailIntent.OnTranslationSetupReady -> {
+                _uiState.update {
+                    it.copy(
+                        isTranslationSetupOpen = false,
+                        translationSetupErrorMessage = null,
+                    )
+                }
+                onIntent(DetailIntent.StartPreTranslate)
             }
             DetailIntent.ToggleDownload -> handleDownloadToggle(currentId)
             DetailIntent.DeleteDownload -> {

@@ -106,6 +106,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Size
+import com.hentaichan.app.presentation.translation.TranslationSetupModalHost
 import com.hentaichan.app.domain.model.BlacklistType
 import com.hentaichan.app.domain.model.BookmarkFolder
 import com.hentaichan.app.domain.model.BookmarkType
@@ -168,12 +173,18 @@ fun LibraryScreen(
         viewModel.onIntent(LibraryIntent.ClearSelection)
     }
 
+    val offlineStorageManager = LocalAppContainer.current.offlineStorageManager
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
             when (effect) {
                 LibraryEffect.NavigateToExplore -> onNavigateToExplore()
                 is LibraryEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
+        }
+    }
+    LaunchedEffect(offlineStorageManager) {
+        offlineStorageManager.preTranslateNotices.collect { notice ->
+            snackbarHostState.showSnackbar(notice)
         }
     }
 
@@ -536,6 +547,14 @@ fun LibraryScreen(
                     if (refs.isNotEmpty()) viewModel.onIntent(LibraryIntent.ImportExternalArchives(refs))
                 }
             },
+        )
+    }
+
+    if (uiState.isTranslationSetupOpen) {
+        TranslationSetupModalHost(
+            errorBannerMessage = uiState.translationSetupErrorMessage,
+            onReady = { viewModel.onIntent(LibraryIntent.OnTranslationSetupReady) },
+            onDismiss = { viewModel.onIntent(LibraryIntent.DismissTranslationSetup) },
         )
     }
 
@@ -1106,13 +1125,19 @@ private fun BookmarksSection(
                     label = { Text("${folder.name} ($count)") },
                     trailingIcon = if (isSelected) {
                         {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "폴더 관리",
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
                                     .clickable { onManageFolder(folder) },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "폴더 관리",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     } else {
                         null
@@ -1183,8 +1208,16 @@ private fun BookmarksSection(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (item.thumbUrl.isNotBlank()) {
+                                val thumbContext = LocalPlatformContext.current
+                                val thumbRequest = remember(thumbContext, item.thumbUrl) {
+                                    ImageRequest.Builder(thumbContext)
+                                        .data(item.thumbUrl)
+                                        .size(Size(180, 250))
+                                        .precision(Precision.INEXACT)
+                                        .build()
+                                }
                                 AsyncImage(
-                                    model = item.thumbUrl,
+                                    model = thumbRequest,
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -1311,8 +1344,16 @@ private fun HistorySection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val thumbContext = LocalPlatformContext.current
+                            val thumbRequest = remember(thumbContext, item.thumbUrl) {
+                                ImageRequest.Builder(thumbContext)
+                                    .data(item.thumbUrl)
+                                    .size(Size(180, 250))
+                                    .precision(Precision.INEXACT)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = item.thumbUrl,
+                                model = thumbRequest,
                                 contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1433,8 +1474,16 @@ private fun DownloadsSection(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (coverUri != null) {
+                            val coverContext = LocalPlatformContext.current
+                            val coverRequest = remember(coverContext, coverUri) {
+                                ImageRequest.Builder(coverContext)
+                                    .data(coverUri)
+                                    .size(Size(180, 250))
+                                    .precision(Precision.INEXACT)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = coverUri,
+                                model = coverRequest,
                                 contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier

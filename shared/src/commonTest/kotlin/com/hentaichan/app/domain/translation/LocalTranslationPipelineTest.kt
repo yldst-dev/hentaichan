@@ -4,6 +4,7 @@ import androidx.compose.ui.layout.ContentScale
 import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.domain.importer.ComicInfoParser
+import com.hentaichan.app.domain.model.GalleryTag
 import com.hentaichan.app.presentation.viewer.AutoCropTransformation
 import com.hentaichan.app.presentation.viewer.DisplayRect
 import com.hentaichan.app.presentation.viewer.computeDisplayedImageRect
@@ -350,5 +351,58 @@ class LocalTranslationPipelineTest {
         assertTrue(comicInfo.tags.any { it.canonical == "artist:authora" })
         assertTrue(comicInfo.tags.any { it.canonical == "female:glasses" })
         assertTrue(comicInfo.tags.any { it.canonical == "language:korean" })
+    }
+
+    @Test
+    fun detectsTargetLanguageGalleriesOcrLinesAndAiCancellationSignals() {
+        assertTrue(GalleryLanguageGuard.isTargetLanguageGallery(listOf(GalleryTag(1L, "language", "korean"))))
+        assertTrue(GalleryLanguageGuard.isTargetLanguageGallery(listOf(GalleryTag(2L, "language", "한국어"))))
+        assertFalse(GalleryLanguageGuard.isTargetLanguageGallery(listOf(GalleryTag(3L, "language", "japanese"))))
+        assertFalse(GalleryLanguageGuard.isTargetLanguageGallery(emptyList()))
+
+        assertTrue(GalleryLanguageGuard.isPredominantlyTargetLanguageText("안녕하세요"))
+        assertTrue(GalleryLanguageGuard.isPredominantlyTargetLanguageText("OK! 좋아!"))
+        assertFalse(GalleryLanguageGuard.isPredominantlyTargetLanguageText("こんにちは"))
+        assertFalse(GalleryLanguageGuard.isPredominantlyTargetLanguageText("Hello world"))
+
+        assertFalse(CharSpotMath.isTranslatableSourceText("이미 한국어야!"))
+        assertFalse(CharSpotMath.isTranslatableSourceText("OK! 좋아!"))
+        assertTrue(CharSpotMath.isTranslatableSourceText("こんにちは"))
+        assertTrue(CharSpotMath.isTranslatableSourceText("Hello!"))
+
+        assertTrue(MangaTranslationPromptCodec.buildSystemPrompt().contains("already_target_language"))
+        assertTrue(MangaTranslationPromptCodec.buildVisionSystemPrompt().contains("already_target_language"))
+
+        assertTrue(MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse("""{"already_target_language": true}"""))
+        assertTrue(
+            MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse(
+                "<think>already Korean</think>\n```json\n{\"already_korean\":\"true\"}\n```",
+            ),
+        )
+        assertTrue(MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse("""{"skip_reason":"already_target_language"}"""))
+        assertFalse(MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse("""{"1":"안녕"}"""))
+
+        assertTrue(
+            MangaTranslationPromptCodec.areParsedOriginalsTargetLanguage(
+                mapOf(
+                    1 to ParsedBubbleTranslation(translated = "안녕", original = "안녕하세요"),
+                    2 to ParsedBubbleTranslation(translated = "좋아", original = "정말 좋아요"),
+                ),
+            ),
+        )
+        assertFalse(
+            MangaTranslationPromptCodec.areParsedOriginalsTargetLanguage(
+                mapOf(
+                    1 to ParsedBubbleTranslation(translated = "안녕", original = "こんにちは"),
+                ),
+            ),
+        )
+        assertFalse(
+            MangaTranslationPromptCodec.areParsedOriginalsTargetLanguage(
+                mapOf(
+                    1 to ParsedBubbleTranslation(translated = "안녕", original = ""),
+                ),
+            ),
+        )
     }
 }

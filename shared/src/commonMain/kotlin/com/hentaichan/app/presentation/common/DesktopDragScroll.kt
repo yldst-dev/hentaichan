@@ -4,8 +4,6 @@ import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.gestures.ScrollableState
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,12 +105,12 @@ fun Modifier.desktopDragScroll(
         }
     }
 
-    this
-        .pointerInput(currentState, enabled, density) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    if (event.type != PointerEventType.Scroll) continue
+    this.pointerInput(currentState, enabled, density) {
+        val touchSlop = viewConfiguration.touchSlop.coerceAtLeast(6f)
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                if (event.type == PointerEventType.Scroll) {
                     if (event.keyboardModifiers.isMetaPressed || event.keyboardModifiers.isCtrlPressed) continue
 
                     var sumDeltaY = 0f
@@ -137,15 +135,11 @@ fun Modifier.desktopDragScroll(
                     val incomingPx = DesktopDragScrollMath.wheelDeltaPx(sumDeltaY, density)
                     pendingWheelPx = DesktopDragScrollMath.accumulateWheelTarget(pendingWheelPx, incomingPx)
                     ensureWheelAnimationRunning()
+                    continue
                 }
-            }
-        }
-        .pointerInput(currentState, enabled) {
-            val touchSlop = viewConfiguration.touchSlop.coerceAtLeast(6f)
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (down.type != PointerType.Mouse) return@awaitEachGesture
-                if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+
+                if (event.type != PointerEventType.Press || !event.buttons.isPrimaryPressed) continue
+                val down = event.changes.firstOrNull { it.pressed && it.type == PointerType.Mouse } ?: continue
 
                 activeFlingJob?.cancel()
                 activeFlingJob = null
@@ -163,8 +157,8 @@ fun Modifier.desktopDragScroll(
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                 while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    val moveEvent = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val change = moveEvent.changes.firstOrNull { it.id == pointerId } ?: break
                     if (!change.pressed) {
                         if (dragging) {
                             change.consume()
@@ -191,7 +185,7 @@ fun Modifier.desktopDragScroll(
                         }
                         break
                     }
-                    if (!event.buttons.isPrimaryPressed) break
+                    if (!moveEvent.buttons.isPrimaryPressed) break
 
                     val delta = change.position - lastPos
                     lastPos = change.position
@@ -219,4 +213,5 @@ fun Modifier.desktopDragScroll(
                 }
             }
         }
+    }
 }

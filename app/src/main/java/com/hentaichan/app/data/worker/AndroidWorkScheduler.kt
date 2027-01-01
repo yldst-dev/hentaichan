@@ -16,8 +16,11 @@ import com.hentaichan.app.platform.PlatformFileRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -28,6 +31,9 @@ class AndroidWorkScheduler(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _externalImportState = MutableStateFlow<ExternalImportWorkState>(ExternalImportWorkState.Idle)
     override val externalImportState: StateFlow<ExternalImportWorkState> = _externalImportState.asStateFlow()
+
+    private val _preTranslateNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val preTranslateNotices: SharedFlow<String> = _preTranslateNotices.asSharedFlow()
 
     @Volatile
     private var lastHandledImportWorkId: String? = null

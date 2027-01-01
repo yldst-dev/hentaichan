@@ -8,7 +8,10 @@ import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.repository.LibraryRepository
 import com.hentaichan.app.data.repository.PendingDeletionCoordinator
 import com.hentaichan.app.data.repository.PendingUndoBanner
+import com.hentaichan.app.data.translation.LocalModelManager
 import com.hentaichan.app.data.translation.TranslatedImageExporter
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
+import kotlinx.coroutines.flow.first
 import com.hentaichan.app.platform.ExternalImportWorkState
 import com.hentaichan.app.platform.PlatformFileRef
 import com.hentaichan.app.data.worker.OfflineStorageManager
@@ -60,6 +63,9 @@ data class LibraryUiState(
     val undoBanner: PendingUndoBanner? = null,
     val importProgress: ExternalImportProgress? = null,
     val isExportingCbz: Boolean = false,
+    val isTranslationSetupOpen: Boolean = false,
+    val translationSetupErrorMessage: String? = null,
+    val pendingPreTranslateGalleryId: Long? = null,
 ) {
     val isSelectionMode: Boolean
         get() = selectedIds.isNotEmpty()
@@ -191,6 +197,8 @@ sealed interface LibraryIntent {
     data class ResumeDownload(val galleryId: Long) : LibraryIntent
     data class DeleteDownload(val galleryId: Long) : LibraryIntent
     data class PreTranslateDownload(val galleryId: Long) : LibraryIntent
+    data object DismissTranslationSetup : LibraryIntent
+    data object OnTranslationSetupReady : LibraryIntent
     data class ExportDownloadCbz(val galleryId: Long, val targetRef: PlatformFileRef, val includeTranslations: Boolean) : LibraryIntent
     data class AddBlacklist(val type: BlacklistType, val value: String) : LibraryIntent
     data class RemoveBlacklist(val id: Long) : LibraryIntent
@@ -225,6 +233,7 @@ class LibraryViewModel(
     private val pendingDeletionCoordinator: PendingDeletionCoordinator,
     private val searchSessionStore: SearchSessionStore,
     private val externalLibraryImporter: ExternalLibraryImporter,
+    private val localModelManager: LocalModelManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
@@ -400,9 +409,51 @@ class LibraryViewModel(
                 )
             }
             is LibraryIntent.PreTranslateDownload -> {
-                offlineStorageManager.enqueuePreTranslate(intent.galleryId)
                 viewModelScope.launch {
+                    val settings = settingsRepository.localTranslationSettings.first()
+                    if (!localModelManager.isProfileReady(settings)) {
+                        val reason = localModelManager.missingSetupMessage(settings)
+                        _uiState.update {
+                            it.copy(
+                                isTranslationSetupOpen = true,
+                                translationSetupErrorMessage = reason,
+                                pendingPreTranslateGalleryId = intent.galleryId,
+                            )
+                        }
+                        _effects.emit(LibraryEffect.ShowMessage(reason))
+                        return@launch
+                    }
+                    val detail = runCatching {
+                        galleryRepository.getGalleryDetail(intent.galleryId, preferOffline = true)
+                    }.getOrNull()
+                    if (detail != null && GalleryLanguageGuard.isTargetLanguageGallery(detail.gallery.tags)) {
+                        _effects.emit(LibraryEffect.ShowMessage("이미 한국어 작품이어서 사전 번역을 취소했습니다."))
+                        return@launch
+                    }
+                    offlineStorageManager.enqueuePreTranslate(intent.galleryId)
                     _effects.emit(LibraryEffect.ShowMessage("전체 페이지 사전 번역을 백그라운드에서 시작합니다."))
+                }
+            }
+            LibraryIntent.DismissTranslationSetup -> {
+                _uiState.update {
+                    it.copy(
+                        isTranslationSetupOpen = false,
+                        translationSetupErrorMessage = null,
+                        pendingPreTranslateGalleryId = null,
+                    )
+                }
+            }
+            LibraryIntent.OnTranslationSetupReady -> {
+                val pendingId = _uiState.value.pendingPreTranslateGalleryId
+                _uiState.update {
+                    it.copy(
+                        isTranslationSetupOpen = false,
+                        translationSetupErrorMessage = null,
+                        pendingPreTranslateGalleryId = null,
+                    )
+                }
+                if (pendingId != null) {
+                    onIntent(LibraryIntent.PreTranslateDownload(pendingId))
                 }
             }
             is LibraryIntent.ExportDownloadCbz -> viewModelScope.launch {

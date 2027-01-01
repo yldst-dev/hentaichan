@@ -65,8 +65,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -119,6 +117,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import coil3.size.Size
 import com.hentaichan.app.di.LocalAppContainer
 import com.hentaichan.app.di.appViewModel
 import com.hentaichan.app.domain.model.AppThemeMode
@@ -596,7 +595,7 @@ private fun ExploreSearchHeader(
                             .clickable { onIntent(ExploreIntent.ApplySearchPreset(preset)) },
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -606,14 +605,20 @@ private fun ExploreSearchHeader(
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "프리셋 삭제",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
                                     .clickable { onIntent(ExploreIntent.DeleteSearchPreset(preset.id)) },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "프리셋 삭제",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -653,13 +658,19 @@ private fun ExploreSearchHeader(
                             )
                         },
                         trailingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "검색어 삭제",
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
                                     .clickable { onIntent(ExploreIntent.RemoveRecentSearch(recent)) },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "검색어 삭제",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         },
                         shape = ExpressiveShapeTokens.Pill,
                     )
@@ -713,9 +724,9 @@ private fun ExploreSearchHeader(
                             modifier = Modifier.height(34.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 12.dp, end = 8.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
                                     text = uiState.queryState.freeText,
@@ -723,17 +734,23 @@ private fun ExploreSearchHeader(
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     maxLines = 1,
                                 )
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "검색어 제거",
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                Box(
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
                                         .clickable {
                                             onIntent(ExploreIntent.SearchInputChanged(""))
                                             onIntent(ExploreIntent.SubmitSearchInput)
                                         },
-                                )
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "검색어 제거",
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -953,9 +970,9 @@ private fun ThreeStateTagChip(
             },
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = 8.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = "$prefix $displayLabel",
@@ -965,17 +982,23 @@ private fun ThreeStateTagChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "태그 제거",
-                tint = contentColor,
+            Box(
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
                     .clickable {
                         haptics.tick()
                         onRemove()
                     },
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "태그 제거",
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -1398,6 +1421,16 @@ private fun ExploreGalleryGrid(
     }
 }
 
+private val COVER_SCRIM_BRUSH = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+)
+private val GRID_SCRIM_BRUSH = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f)),
+)
+private val CARD_SHAPE_18 = RoundedCornerShape(18.dp)
+private val CARD_SHAPE_20 = RoundedCornerShape(20.dp)
+private val CARD_SHAPE_24 = RoundedCornerShape(24.dp)
+
 @Composable
 private fun GalleryCoverCard(
     gallery: Gallery,
@@ -1415,6 +1448,7 @@ private fun GalleryCoverCard(
     val thumbRequest = remember(context, thumbUrl, disableDiskCache) {
         ImageRequest.Builder(context)
             .data(thumbUrl)
+            .size(Size(480, 680))
             .precision(Precision.INEXACT)
             .crossfade(120)
             .apply {
@@ -1422,16 +1456,18 @@ private fun GalleryCoverCard(
             }
             .build()
     }
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = CARD_SHAPE_20
 
-    Card(
-        onClick = onClick,
+    Surface(
         shape = cardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        elevation = ShadowlessDefaults.cardElevation(),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.72f),
+            .aspectRatio(0.72f)
+            .clip(cardShape)
+            .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
@@ -1446,11 +1482,7 @@ private fun GalleryCoverCard(
                     .fillMaxWidth()
                     .height(72.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                        ),
-                    ),
+                    .background(COVER_SCRIM_BRUSH),
             )
 
             if (languageTag != null) {
@@ -1578,6 +1610,7 @@ private fun GalleryLineCard(
     val thumbRequest = remember(context, thumbUrl, disableDiskCache) {
         ImageRequest.Builder(context)
             .data(thumbUrl)
+            .size(Size(240, 340))
             .precision(Precision.INEXACT)
             .crossfade(120)
             .apply {
@@ -1585,14 +1618,17 @@ private fun GalleryLineCard(
             }
             .build()
     }
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = CARD_SHAPE_20
 
-    Card(
-        onClick = onClick,
+    Surface(
         shape = cardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        elevation = ShadowlessDefaults.cardElevation(),
-        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier
@@ -1748,6 +1784,7 @@ private fun GalleryGridCard(
     val thumbRequest = remember(context, thumbUrl, disableDiskCache) {
         ImageRequest.Builder(context)
             .data(thumbUrl)
+            .size(Size(480, 680))
             .precision(Precision.INEXACT)
             .crossfade(120)
             .apply {
@@ -1755,16 +1792,17 @@ private fun GalleryGridCard(
             }
             .build()
     }
-    val cardShape = RoundedCornerShape(if (compact) 18.dp else 24.dp)
+    val cardShape = if (compact) CARD_SHAPE_18 else CARD_SHAPE_24
 
-    Card(
-        onClick = onClick,
+    Surface(
         shape = cardShape,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        elevation = ShadowlessDefaults.cardElevation(),
-        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .clickable(onClick = onClick),
     ) {
         Column {
             Box(
@@ -1786,11 +1824,7 @@ private fun GalleryGridCard(
                         .fillMaxWidth()
                         .height(52.dp)
                         .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f)),
-                            ),
-                        ),
+                        .background(GRID_SCRIM_BRUSH),
                 )
 
                 Surface(

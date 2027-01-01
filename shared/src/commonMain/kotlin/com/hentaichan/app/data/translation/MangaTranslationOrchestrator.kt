@@ -16,7 +16,9 @@ import com.hentaichan.app.data.local.dao.PageTranslationDao
 import com.hentaichan.app.data.local.entity.PageTranslationEntity
 import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.domain.model.GalleryPage
+import com.hentaichan.app.domain.model.GalleryTag
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.AlreadyInTargetLanguageException
 import com.hentaichan.app.domain.translation.BubbleDetectorEngine
 import com.hentaichan.app.domain.translation.CharSpotMath
 import com.hentaichan.app.domain.translation.CodexAuthCodec
@@ -24,6 +26,7 @@ import com.hentaichan.app.domain.translation.CodexGatewaySource
 import com.hentaichan.app.domain.translation.CodexModelOption
 import com.hentaichan.app.domain.translation.CodexWireApi
 import com.hentaichan.app.domain.translation.DetectedBubble
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
 import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalLlmEngine
 import com.hentaichan.app.domain.translation.LocalTranslationSettings
@@ -299,9 +302,14 @@ class MangaTranslationOrchestrator(
         tagHintsKorean: List<String>,
         previousPageLines: List<String>,
         forceRefresh: Boolean = false,
+        galleryTags: List<GalleryTag> = emptyList(),
         onStageChanged: (String) -> Unit = {},
         onPartialBlocks: (List<TranslatedBubbleBlock>) -> Unit = {},
     ): PageTranslationResult = withContext(Dispatchers.Default) {
+        if (GalleryLanguageGuard.isTargetLanguageGallery(galleryTags)) {
+            throw AlreadyInTargetLanguageException()
+        }
+
         val settings = settingsRepository.localTranslationSettings.first()
         val signature = cacheSignatureFor(
             baseSignature = settings.modelSignature(modelManager.deviceAcceleratorInfo.socFamily),
@@ -317,16 +325,7 @@ class MangaTranslationOrchestrator(
         }
 
         if (!modelManager.isProfileReady(settings)) {
-            if (settings.backendMode == TranslationBackendMode.CODEX_GATEWAY) {
-                val hint = when (settings.codexGatewaySource) {
-                    CodexGatewaySource.EMBEDDED -> "말풍선 탐지 모델(11MB) 설치와 OpenAI Codex 로그인이 필요합니다."
-                    CodexGatewaySource.OPENROUTER -> "말풍선 탐지 모델(11MB) 설치와 OpenRouter API 키 입력이 필요합니다."
-                    CodexGatewaySource.EXTERNAL -> "말풍선 탐지 모델(11MB) 설치와 외부 게이트웨이 설정이 필요합니다."
-                }
-                error(hint)
-            } else {
-                error("로컬 번역 모델이 아직 설치되지 않았습니다.")
-            }
+            error(modelManager.missingSetupMessage(settings))
         }
 
         val glossary = loadGlossary(galleryId)
@@ -364,6 +363,7 @@ class MangaTranslationOrchestrator(
             val recognized = ArrayList<Pair<Int, String>>()
             val bubbleById = LinkedHashMap<Int, DetectedBubble>()
             val paletteById = HashMap<Int, BubbleColorPalette>()
+            var koreanBubbleCount = 0
 
             try {
                 pageW = pageBitmap.width.toFloat().coerceAtLeast(1f)
@@ -421,6 +421,8 @@ class MangaTranslationOrchestrator(
                         recognized.add(bubble.id to text)
                         bubbleById[bubble.id] = bubble
                         paletteById[bubble.id] = BubbleColorSampler.sample(pageBitmap, bubble)
+                    } else if (GalleryLanguageGuard.isPredominantlyTargetLanguageText(text)) {
+                        koreanBubbleCount++
                     }
                 }
             } finally {
@@ -430,6 +432,9 @@ class MangaTranslationOrchestrator(
             }
 
             if (recognized.isEmpty()) {
+                if (koreanBubbleCount > 0) {
+                    throw AlreadyInTargetLanguageException("만화 대사가 이미 한국어여서 번역을 취소했습니다.")
+                }
                 val emptyResult = PageTranslationResult(
                     galleryId = galleryId,
                     pageIndex = page.index,
@@ -503,6 +508,10 @@ class MangaTranslationOrchestrator(
                     },
                 )
                 coroutineContext.ensureActive()
+
+                if (MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse(llmOutput.text)) {
+                    throw AlreadyInTargetLanguageException("AI가 이미 한국어 작품으로 판단해 번역을 취소했습니다.")
+                }
 
                 val translatedMap = MangaTranslationPromptCodec.parseBatchResponse(
                     rawOutput = llmOutput.text,
@@ -671,6 +680,9 @@ class MangaTranslationOrchestrator(
                 },
             )
             backendLabel = output.activeBackendLabel
+            if (MangaTranslationPromptCodec.isAlreadyTargetLanguageResponse(output.text)) {
+                throw AlreadyInTargetLanguageException("AI가 이미 한국어 작품으로 판단해 번역을 취소했습니다.")
+            }
             val cleaned = MangaTranslationPromptCodec.stripThinkingAndFences(output.text)
             if (cleaned == "{}") {
                 sawExplicitEmptyJson = true
@@ -680,6 +692,10 @@ class MangaTranslationOrchestrator(
                 expectedIds = chunk.bubbleIds,
             )
             mergedTranslated.putAll(parsed)
+        }
+
+        if (MangaTranslationPromptCodec.areParsedOriginalsTargetLanguage(mergedTranslated)) {
+            throw AlreadyInTargetLanguageException("이미 한국어 대사로 확인되어 번역을 취소했습니다.")
         }
 
         val blocks = buildBlocks(mergedTranslated)

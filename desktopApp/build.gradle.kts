@@ -62,33 +62,33 @@ compose.desktop {
 
         val currentOs = OperatingSystem.current()
         val baseJvmArgs = mutableListOf(
-            "-Dhentaichan.appVersion=1.7.3",
-            "-Dhentaichan.appVersionCode=11",
-            "-Dskiko.vsync.enabled=true",
-            "-Dskiko.vsync.framelimit.fallback.enabled=false",
-            "-Dskiko.swing.frame.pacing=true",
+            "-Dhentaichan.appVersion=1.7.4",
+            "-Dhentaichan.appVersionCode=12",
+            "-Dskiko.gpu.resourceCacheLimit=256M",
             "-Dcompose.scrolling.smooth.enabled=true",
         )
         if (currentOs.isMacOsX) {
             baseJvmArgs.addAll(
                 listOf(
+                    "-Dskiko.vsync.enabled=true",
                     "-Dskiko.renderApi=METAL",
-                    "-Dskiko.buffering=TRIPLE",
                     "-Dskiko.rendering.macos.metalSynchronousLiveResize=true",
-                    "-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=true",
+                    "-Dskiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately=false",
                     "-Dsun.java2d.metal=true",
                 ),
             )
         } else if (currentOs.isWindows) {
             baseJvmArgs.addAll(
                 listOf(
+                    "-Dskiko.vsync.enabled=true",
                     "-Dskiko.renderApi=DIRECT3D",
-                    "-Dskiko.buffering=TRIPLE",
                     "-Dskiko.rendering.windows.direct3DSynchronousLiveResize=true",
-                    "-Dskiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately=true",
+                    "-Dskiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately=false",
                     "-Dsun.java2d.d3d=true",
                 ),
             )
+        } else {
+            baseJvmArgs.add("-Dskiko.vsync.enabled=true")
         }
         if (resolvedUpdateFeedUrl.isNotBlank()) {
             baseJvmArgs.add("-Dhentaichan.updateFeedUrl=$resolvedUpdateFeedUrl")
@@ -102,7 +102,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "HentaiChan"
-            packageVersion = "1.7.3"
+            packageVersion = "1.7.4"
             description = "HentaiChan Desktop Manga Viewer"
             copyright = "HentaiChan"
 

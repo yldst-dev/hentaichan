@@ -1,7 +1,5 @@
 package com.hentaichan.desktop
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
@@ -34,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,7 +60,6 @@ import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window
 import javax.swing.SwingUtilities
-import kotlin.math.abs
 
 internal val WINDOWS_TITLE_BAR_HEIGHT = 36.dp
 private val CAPTION_BUTTON_WIDTH = 46.dp
@@ -218,8 +213,6 @@ internal fun FrameWindowScope.WindowsUnifiedTitleBar(
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
-    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
 
     val iconTint = if (forceLightContent) Color(0xFFECECF2) else MaterialTheme.colorScheme.onSurface
     val mutedTint = if (forceLightContent) Color(0xFFB8B8C4) else MaterialTheme.colorScheme.onSurfaceVariant
@@ -349,37 +342,16 @@ internal fun FrameWindowScope.WindowsUnifiedTitleBar(
             }
         }
 
-        val doubleClickModifier = Modifier
-            .weight(1f)
-            .fillMaxHeight()
-            .pointerInput(isMaximized) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press && event.buttons.isPrimaryPressed) {
-                            val pos = event.changes.firstOrNull()?.position ?: continue
-                            val now = System.currentTimeMillis()
-                            val dt = now - lastTapTimeMs
-                            val dist = abs(pos.x - lastTapPos.x) + abs(pos.y - lastTapPos.y)
-                            if (dt in 1L..350L && dist < 12f) {
-                                lastTapTimeMs = 0L
-                                onToggleMaximize()
-                            } else {
-                                lastTapTimeMs = now
-                                lastTapPos = pos
-                            }
-                        }
-                    }
-                }
-            }
-
-        if (isMaximized) {
-            Box(modifier = doubleClickModifier)
-        } else {
-            WindowDraggableArea(modifier = doubleClickModifier) {
-                Spacer(Modifier.fillMaxSize())
-            }
-        }
+        NativeWindowDragArea(
+            window = window,
+            isMacOs = false,
+            isWindows = true,
+            dragEnabled = !isMaximized,
+            onDoubleClick = onToggleMaximize,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
 
         Row(
             modifier = Modifier.fillMaxHeight(),
@@ -486,11 +458,7 @@ private fun WindowsCaptionButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
-    val backgroundColor by animateColorAsState(
-        targetValue = if (isHovered) hoverBackground else Color.Transparent,
-        animationSpec = tween(durationMillis = 110),
-        label = "captionButtonBg",
-    )
+    val backgroundColor = if (isHovered) hoverBackground else Color.Transparent
 
     Box(
         modifier = Modifier

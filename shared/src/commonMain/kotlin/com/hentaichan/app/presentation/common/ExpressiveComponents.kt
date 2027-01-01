@@ -215,7 +215,7 @@ fun ExpressiveSearchBar(
     val haptics = LocalAppHaptics.current
     val shortcutDispatcher = LocalShortcutDispatcher.current
     var isFocused by remember { mutableStateOf(false) }
-    DisposableEffect(isFocused) {
+    DisposableEffect(shortcutDispatcher, isFocused) {
         if (isFocused) shortcutDispatcher.setTextInputFocused(true)
         onDispose {
             if (isFocused) shortcutDispatcher.setTextInputFocused(false)

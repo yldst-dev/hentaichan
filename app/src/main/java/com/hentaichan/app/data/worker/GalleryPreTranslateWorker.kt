@@ -14,6 +14,8 @@ import com.hentaichan.app.data.preferences.SettingsRepository
 import com.hentaichan.app.data.repository.GalleryRepository
 import com.hentaichan.app.data.translation.MangaTranslationOrchestrator
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.AlreadyInTargetLanguageException
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
@@ -40,6 +42,12 @@ class GalleryPreTranslateWorker(
         val total = detail.pages.size
         if (total == 0) return Result.success()
 
+        if (GalleryLanguageGuard.isTargetLanguageGallery(detail.gallery.tags)) {
+            return Result.success(
+                workDataOf(KEY_CANCELLED_REASON to "이미 한국어 작품이어서 사전 번역을 취소했습니다."),
+            )
+        }
+
         val displayTitle = if (hideTitles) "만화 번역 준비" else detail.gallery.title.take(36)
         setForeground(createForegroundInfo(galleryId, displayTitle, 0, total, hideTitles))
 
@@ -61,6 +69,7 @@ class GalleryPreTranslateWorker(
                     autoCrop = readerSettings.autoCropMargins,
                     tagHintsKorean = hints,
                     previousPageLines = previousLines.toList(),
+                    galleryTags = detail.gallery.tags,
                 )
                 translatedCount++
                 res.blocks.takeLast(4).forEach { block ->
@@ -71,6 +80,12 @@ class GalleryPreTranslateWorker(
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
+            } catch (targetLang: AlreadyInTargetLanguageException) {
+                return Result.success(
+                    workDataOf(
+                        KEY_CANCELLED_REASON to (targetLang.message ?: "이미 한국어 작품이어서 사전 번역을 취소했습니다."),
+                    ),
+                )
             } catch (_: Throwable) {
             }
             setProgress(workDataOf(KEY_DONE to (idx + 1), KEY_TOTAL to total))
@@ -124,6 +139,7 @@ class GalleryPreTranslateWorker(
         const val KEY_DONE = "done"
         const val KEY_TOTAL = "total"
         const val KEY_ERROR = "error"
+        const val KEY_CANCELLED_REASON = "cancelled_reason"
         private const val CHANNEL_ID = "hentaichan_pretranslate"
         private const val NOTIFICATION_ID_BASE = 41000
         private val PRETRANSLATE_HINT_NAMESPACES = setOf("female", "male", "mixed", "other", "parody", "character", "artist")

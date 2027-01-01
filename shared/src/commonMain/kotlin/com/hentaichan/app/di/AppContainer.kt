@@ -352,6 +352,7 @@ class AppContainer(
         offlineStorageManager = offlineStorageManager,
         pendingDeletionCoordinator = pendingDeletionCoordinator,
         searchSessionStore = searchSessionStore,
+        localModelManager = localModelManager,
     )
 
     fun createLibraryViewModel(): LibraryViewModel = LibraryViewModel(
@@ -363,6 +364,7 @@ class AppContainer(
         pendingDeletionCoordinator = pendingDeletionCoordinator,
         searchSessionStore = searchSessionStore,
         externalLibraryImporter = externalLibraryImporter,
+        localModelManager = localModelManager,
     )
 
     fun createViewerViewModel(savedStateHandle: SavedStateHandle): ViewerViewModel = ViewerViewModel(

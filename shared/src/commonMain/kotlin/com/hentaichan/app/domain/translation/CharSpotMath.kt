@@ -151,6 +151,7 @@ object CharSpotMath {
     fun isTranslatableSourceText(text: String): Boolean {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return false
+        if (GalleryLanguageGuard.isPredominantlyTargetLanguageText(cleaned)) return false
         var hasForeignScript = false
         var hasLatinWord = false
         var latinStreak = 0

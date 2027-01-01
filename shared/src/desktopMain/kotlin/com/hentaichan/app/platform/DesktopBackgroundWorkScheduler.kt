@@ -6,6 +6,8 @@ import com.hentaichan.app.data.remote.dto.GalleryTagDto
 import com.hentaichan.app.di.AppContainer
 import com.hentaichan.app.domain.model.DownloadStatus
 import com.hentaichan.app.domain.model.ReadMode
+import com.hentaichan.app.domain.translation.AlreadyInTargetLanguageException
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,8 +17,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -45,6 +50,9 @@ class DesktopBackgroundWorkScheduler(
 
     private val _externalImportState = MutableStateFlow<ExternalImportWorkState>(ExternalImportWorkState.Idle)
     override val externalImportState: StateFlow<ExternalImportWorkState> = _externalImportState.asStateFlow()
+
+    private val _preTranslateNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val preTranslateNotices: SharedFlow<String> = _preTranslateNotices.asSharedFlow()
 
     override fun enqueueDownload(galleryId: Long, wifiOnly: Boolean) {
         downloadJobs.remove(galleryId)?.cancel()
@@ -223,6 +231,10 @@ class DesktopBackgroundWorkScheduler(
         val detail = runCatching {
             container.galleryRepository.getGalleryDetail(galleryId, preferOffline = true)
         }.getOrNull() ?: return@withContext
+        if (GalleryLanguageGuard.isTargetLanguageGallery(detail.gallery.tags)) {
+            _preTranslateNotices.tryEmit("이미 한국어 작품이어서 사전 번역을 취소했습니다.")
+            return@withContext
+        }
         val hints = detail.gallery.tags
             .filter { it.namespace in PRETRANSLATE_HINT_NAMESPACES }
             .mapNotNull { it.name.takeIf(String::isNotBlank) }
@@ -239,6 +251,7 @@ class DesktopBackgroundWorkScheduler(
                     autoCrop = readerSettings.autoCropMargins,
                     tagHintsKorean = hints,
                     previousPageLines = previousLines.toList(),
+                    galleryTags = detail.gallery.tags,
                 )
                 res.blocks.takeLast(4).forEach { block ->
                     if (block.translatedText.isNotBlank()) {
@@ -248,6 +261,9 @@ class DesktopBackgroundWorkScheduler(
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
+            } catch (targetLang: AlreadyInTargetLanguageException) {
+                _preTranslateNotices.tryEmit(targetLang.message ?: "이미 한국어 작품이어서 사전 번역을 취소했습니다.")
+                return@withContext
             } catch (_: Throwable) {
             }
         }

@@ -20,6 +20,7 @@ import com.hentaichan.app.domain.model.ReaderOrientationLock
 import com.hentaichan.app.domain.model.ReaderSettings
 import com.hentaichan.app.domain.model.ServerConfig
 import com.hentaichan.app.domain.model.ViewerBackground
+import com.hentaichan.app.domain.translation.AlreadyInTargetLanguageException
 import com.hentaichan.app.domain.translation.CodexAuthCodec
 import com.hentaichan.app.domain.translation.CodexGatewaySource
 import com.hentaichan.app.domain.translation.CodexLoginState
@@ -27,6 +28,7 @@ import com.hentaichan.app.domain.translation.CodexModelOption
 import com.hentaichan.app.domain.translation.CodexWireApi
 import com.hentaichan.app.domain.translation.DeviceAcceleratorInfo
 import com.hentaichan.app.domain.translation.EmbeddedGatewayState
+import com.hentaichan.app.domain.translation.GalleryLanguageGuard
 import com.hentaichan.app.domain.translation.HardwareAccelerationMode
 import com.hentaichan.app.domain.translation.LocalModelProfile
 import com.hentaichan.app.domain.translation.LocalTranslationCatalog
@@ -268,18 +270,23 @@ class ViewerViewModel(
         viewModelScope.launch {
             localModelManager.installStatus.collect { status ->
                 val wasSetupOpen = _uiState.value.isModelSetupSheetOpen
+                val isTargetLang = GalleryLanguageGuard.isTargetLanguageGallery(
+                    _uiState.value.detail?.gallery?.tags.orEmpty(),
+                )
+                val shouldEnable = wasSetupOpen && status is ModelInstallStatus.Ready && !isTargetLang
                 _uiState.update { state ->
                     state.copy(
                         modelInstallStatus = status,
                         isModelSetupSheetOpen = if (status is ModelInstallStatus.Ready) false else state.isModelSetupSheetOpen,
-                        isTranslationEnabled = if (wasSetupOpen && status is ModelInstallStatus.Ready) {
-                            true
+                        isTranslationEnabled = if (shouldEnable) true else state.isTranslationEnabled,
+                        toastMessage = if (wasSetupOpen && status is ModelInstallStatus.Ready && isTargetLang) {
+                            "이미 한국어 작품이어서 번역을 취소했습니다."
                         } else {
-                            state.isTranslationEnabled
+                            state.toastMessage
                         },
                     )
                 }
-                if (wasSetupOpen && status is ModelInstallStatus.Ready) {
+                if (shouldEnable) {
                     scheduleTranslationForCurrentPage()
                 }
             }
@@ -752,6 +759,16 @@ class ViewerViewModel(
             _uiState.update { it.copy(isModelSetupSheetOpen = true) }
             return
         }
+        if (GalleryLanguageGuard.isTargetLanguageGallery(state.detail?.gallery?.tags.orEmpty())) {
+            _uiState.update {
+                it.copy(
+                    isTranslationEnabled = false,
+                    isPeekingOriginal = false,
+                    toastMessage = "이미 한국어 작품이어서 번역을 취소했습니다.",
+                )
+            }
+            return
+        }
         _uiState.update { it.copy(isTranslationEnabled = true, isPeekingOriginal = false) }
         scheduleTranslationForCurrentPage()
     }
@@ -832,6 +849,7 @@ class ViewerViewModel(
                             tagHintsKorean = galleryTagHintsKorean,
                             previousPageLines = prevLines,
                             forceRefresh = force,
+                            galleryTags = detail.gallery.tags,
                             onStageChanged = { stage ->
                                 updatePageStatus(
                                     nextPageIdx,
@@ -855,6 +873,17 @@ class ViewerViewModel(
                             updatePageStatus(nextPageIdx, PageTranslationStatus.Idle)
                         }
                         throw cancel
+                    } catch (targetLang: AlreadyInTargetLanguageException) {
+                        updatePageStatus(nextPageIdx, PageTranslationStatus.Idle)
+                        desiredTranslationTargets = emptyList()
+                        _uiState.update {
+                            it.copy(
+                                isTranslationEnabled = false,
+                                isPeekingOriginal = false,
+                                toastMessage = targetLang.message ?: "이미 한국어 작품이어서 번역을 취소했습니다.",
+                            )
+                        }
+                        break
                     } catch (e: Exception) {
                         updatePageStatus(
                             nextPageIdx,

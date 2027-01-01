@@ -1,12 +1,13 @@
 package com.hentaichan.desktop
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -34,6 +35,8 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.SingletonImageLoader
 import com.hentaichan.app.data.update.AppUpdateChecker
 import com.hentaichan.app.di.AppContainer
@@ -57,6 +60,7 @@ import com.hentaichan.app.platform.NoOpBiometricAuthenticator
 import com.hentaichan.app.platform.ShortcutDispatcher
 import com.hentaichan.app.platform.UpdateInstallState
 import com.hentaichan.app.presentation.common.AppHaptics
+import com.hentaichan.app.presentation.common.DesktopInstantHoverIndication
 import com.hentaichan.app.presentation.common.FoldPostureCalculator
 import com.hentaichan.app.presentation.common.LocalAppHaptics
 import com.hentaichan.app.presentation.common.LocalFoldPosture
@@ -66,13 +70,24 @@ import com.hentaichan.app.presentation.theme.HentaiChanTheme
 import com.hentaichan.app.presentation.update.AppUpdateDialog
 import io.github.vinceglb.filekit.FileKit
 import kotlinx.coroutines.launch
+import java.awt.AWTEvent
 import java.awt.Color
+import java.awt.Component
+import java.awt.Container
 import java.awt.Dimension
+import java.awt.EventQueue
+import java.awt.Frame
+import java.awt.KeyboardFocusManager
+import java.awt.Toolkit
 import java.awt.Window
+import java.awt.event.AWTEventListener
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
+import org.jetbrains.skiko.SkiaLayer
 import java.io.File
 import java.util.Properties
 import javax.swing.SwingUtilities
@@ -83,34 +98,119 @@ private const val DEFAULT_HEIGHT_DP = 840
 private const val MIN_WIDTH_PX = 900
 private const val MIN_HEIGHT_PX = 640
 private val MAC_TITLE_BAR_HEIGHT = 28.dp
+private val MAC_TRAFFIC_LIGHTS_CLEARANCE = 76.dp
 
-private fun configureDesktopGraphicsProperties() {
-    val os = System.getProperty("os.name").orEmpty().lowercase()
+internal object DesktopMouseMoveCoalescer {
+    fun shouldSkipRedundantMove(
+        currentId: Int,
+        currentSource: Any?,
+        currentModifiersEx: Int,
+        nextEvent: AWTEvent?,
+    ): Boolean {
+        if (currentId != MouseEvent.MOUSE_MOVED) return false
+        val next = nextEvent as? MouseEvent ?: return false
+        return next.id == MouseEvent.MOUSE_MOVED &&
+            next.source === currentSource &&
+            next.modifiersEx == currentModifiersEx
+    }
+}
+
+private class MouseMoveCoalescingEventQueue : EventQueue() {
+    override fun dispatchEvent(event: AWTEvent) {
+        if (event is MouseEvent &&
+            DesktopMouseMoveCoalescer.shouldSkipRedundantMove(
+                currentId = event.id,
+                currentSource = event.source,
+                currentModifiersEx = event.modifiersEx,
+                nextEvent = peekEvent(),
+            )
+        ) {
+            return
+        }
+        super.dispatchEvent(event)
+    }
+}
+
+internal fun desktopGraphicsDefaults(osName: String): Map<String, String> {
+    val os = osName.lowercase()
     val isMac = os.contains("mac")
     val isWindows = os.contains("win")
 
-    val defaults = buildMap {
-        put("skiko.vsync.enabled", "true")
-        put("skiko.vsync.framelimit.fallback.enabled", "false")
-        put("skiko.swing.frame.pacing", "true")
+    return buildMap {
+        put("skiko.gpu.resourceCacheLimit", "256M")
         put("compose.scrolling.smooth.enabled", "true")
         if (isMac) {
             put("apple.awt.application.name", "HentaiChan")
             put("apple.awt.application.appearance", "system")
+            put("skiko.vsync.enabled", "true")
             put("skiko.renderApi", "METAL")
-            put("skiko.buffering", "TRIPLE")
             put("skiko.rendering.macos.metalSynchronousLiveResize", "true")
-            put("skiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately", "true")
+            put("skiko.rendering.macos.waitForPreviousFrameVsyncOnRedrawImmediately", "false")
             put("sun.java2d.metal", "true")
         } else if (isWindows) {
+            put("skiko.vsync.enabled", "true")
             put("skiko.renderApi", "DIRECT3D")
-            put("skiko.buffering", "TRIPLE")
             put("skiko.rendering.windows.direct3DSynchronousLiveResize", "true")
-            put("skiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately", "true")
+            put("skiko.rendering.windows.waitForFrameVsyncOnRedrawImmediately", "false")
             put("sun.java2d.d3d", "true")
+        } else {
+            put("skiko.vsync.enabled", "true")
         }
     }
-    defaults.forEach { (key, value) ->
+}
+
+internal object DesktopWindowFocusRecovery {
+    fun findComposeFocusTarget(root: Component?): Component? {
+        if (root == null) return null
+        return findSkiaLayer(root) ?: findFocusableLeaf(root)
+    }
+
+    private fun findSkiaLayer(component: Component): Component? {
+        if (component is SkiaLayer && component.isFocusable) return component
+        if (component is Container) {
+            for (i in 0 until component.componentCount) {
+                val found = findSkiaLayer(component.getComponent(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun findFocusableLeaf(component: Component): Component? {
+        if (component !is Container) {
+            return component.takeIf { it.isFocusable }
+        }
+        for (i in 0 until component.componentCount) {
+            val found = findFocusableLeaf(component.getComponent(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun needsFocusRestore(
+        isWindowShowing: Boolean,
+        isWindowActiveOrFocused: Boolean,
+        target: Component,
+        focusOwner: Component?,
+    ): Boolean {
+        if (!isWindowShowing || !isWindowActiveOrFocused) return false
+        return focusOwner == null ||
+            (focusOwner !== target && !SwingUtilities.isDescendingFrom(focusOwner, target))
+    }
+
+    fun needsStuckLifecycleRecovery(
+        isShowing: Boolean,
+        extendedState: Int,
+        lifecycleState: Lifecycle.State,
+    ): Boolean {
+        return isShowing &&
+            (extendedState and Frame.ICONIFIED) == 0 &&
+            lifecycleState == Lifecycle.State.CREATED
+    }
+}
+
+private fun configureDesktopGraphicsProperties() {
+    desktopGraphicsDefaults(System.getProperty("os.name").orEmpty()).forEach { (key, value) ->
         if (System.getProperty(key).isNullOrBlank()) {
             System.setProperty(key, value)
         }
@@ -119,6 +219,9 @@ private fun configureDesktopGraphicsProperties() {
 
 fun main() {
     configureDesktopGraphicsProperties()
+    runCatching {
+        Toolkit.getDefaultToolkit().systemEventQueue.push(MouseMoveCoalescingEventQueue())
+    }
 
     var bringWindowToFront: () -> Unit = {}
     var requestAppExit: () -> Unit = {}
@@ -127,8 +230,8 @@ fun main() {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: AppUpdateChecker.DEFAULT_UPDATE_FEED_URL
-    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.3"
-    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 11
+    val appVersionName = System.getProperty("hentaichan.appVersion")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.7.4"
+    val appVersionCode = System.getProperty("hentaichan.appVersionCode")?.toIntOrNull()?.takeIf { it > 0 } ?: 12
     val environment = DesktopPlatformEnvironment(
         appVersionName = appVersionName,
         appVersionCode = appVersionCode,
@@ -246,6 +349,14 @@ fun main() {
             }
         }
 
+        LaunchedEffect(shortcutDispatcher) {
+            shortcutDispatcher.events.collect { event ->
+                if (event == AppShortcutEvent.OpenShortcutHelp) {
+                    showShortcutHelp = !showShortcutHelp
+                }
+            }
+        }
+
         LaunchedEffect(Unit) {
             container.appUpdateChecker.runStartupCheck()
         }
@@ -285,6 +396,35 @@ fun main() {
             undecorated = environment.isWindows,
             onPreviewKeyEvent = { currentOnPreviewKeyEvent.value(it) },
         ) {
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            fun recoverWindowFocusAndLifecycle(allowLifecycleDispatch: Boolean) {
+                SwingUtilities.invokeLater {
+                    if (!window.isDisplayable || !window.isShowing) return@invokeLater
+                    if (allowLifecycleDispatch &&
+                        DesktopWindowFocusRecovery.needsStuckLifecycleRecovery(
+                            isShowing = window.isShowing,
+                            extendedState = window.extendedState,
+                            lifecycleState = lifecycleOwner.lifecycle.currentState,
+                        )
+                    ) {
+                        window.dispatchEvent(WindowEvent(window, WindowEvent.WINDOW_DEICONIFIED))
+                    }
+                    val target = DesktopWindowFocusRecovery.findComposeFocusTarget(window.contentPane)
+                        ?: return@invokeLater
+                    val focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                    if (DesktopWindowFocusRecovery.needsFocusRestore(
+                            isWindowShowing = window.isShowing,
+                            isWindowActiveOrFocused = window.isFocused || window.isActive,
+                            target = target,
+                            focusOwner = focusOwner,
+                        )
+                    ) {
+                        target.requestFocusInWindow()
+                    }
+                }
+            }
+
             LaunchedEffect(window) {
                 activeWindowRef = window
                 window.minimumSize = Dimension(MIN_WIDTH_PX, MIN_HEIGHT_PX)
@@ -302,7 +442,48 @@ fun main() {
                         }
                         window.toFront()
                         window.requestFocus()
+                        recoverWindowFocusAndLifecycle(allowLifecycleDispatch = true)
                     }
+                }
+            }
+
+            DisposableEffect(window, lifecycleOwner) {
+                val focusListener = object : WindowFocusListener {
+                    override fun windowGainedFocus(e: WindowEvent?) {
+                        recoverWindowFocusAndLifecycle(allowLifecycleDispatch = true)
+                    }
+
+                    override fun windowLostFocus(e: WindowEvent?) = Unit
+                }
+                val activationListener = object : WindowAdapter() {
+                    override fun windowActivated(e: WindowEvent?) {
+                        recoverWindowFocusAndLifecycle(allowLifecycleDispatch = true)
+                    }
+
+                    override fun windowDeiconified(e: WindowEvent?) {
+                        recoverWindowFocusAndLifecycle(allowLifecycleDispatch = false)
+                        SwingUtilities.invokeLater {
+                            if (window.isDisplayable) {
+                                window.repaint()
+                            }
+                        }
+                    }
+                }
+                val mousePressListener = AWTEventListener { event ->
+                    val mouseEvent = event as? MouseEvent ?: return@AWTEventListener
+                    if (mouseEvent.id != MouseEvent.MOUSE_PRESSED) return@AWTEventListener
+                    val component = mouseEvent.component ?: return@AWTEventListener
+                    if (component === window || SwingUtilities.getWindowAncestor(component) === window) {
+                        recoverWindowFocusAndLifecycle(allowLifecycleDispatch = true)
+                    }
+                }
+                window.addWindowFocusListener(focusListener)
+                window.addWindowListener(activationListener)
+                Toolkit.getDefaultToolkit().addAWTEventListener(mousePressListener, AWTEvent.MOUSE_EVENT_MASK)
+                onDispose {
+                    window.removeWindowFocusListener(focusListener)
+                    window.removeWindowListener(activationListener)
+                    Toolkit.getDefaultToolkit().removeAWTEventListener(mousePressListener)
                 }
             }
 
@@ -318,9 +499,13 @@ fun main() {
                             borderColorRgb = borderRgb,
                         )
                     }
+                    val monitorTracker = WindowsMonitorChangeTracker()
                     val compListener = object : ComponentAdapter() {
                         override fun componentMoved(e: ComponentEvent?) {
-                            syncWindowsMaximizedBounds(window)
+                            val gc = window.graphicsConfiguration
+                            if (monitorTracker.shouldSync(gc?.device?.getIDstring(), gc?.bounds)) {
+                                syncWindowsMaximizedBounds(window)
+                            }
                         }
 
                         override fun componentResized(e: ComponentEvent?) {
@@ -329,6 +514,8 @@ fun main() {
                     }
                     val winListener = object : WindowAdapter() {
                         override fun windowOpened(e: WindowEvent?) {
+                            val gc = window.graphicsConfiguration
+                            monitorTracker.shouldSync(gc?.device?.getIDstring(), gc?.bounds)
                             syncWindowsMaximizedBounds(window)
                             applyDwm()
                         }
@@ -522,91 +709,98 @@ fun main() {
                         }
                     }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (isLocked) {
-                            AppLockOverlay(
-                                privacySettings = privacySettings,
-                                onLoadLockoutState = { container.settingsRepository.loadPinLockoutState() },
-                                onSaveLockoutState = { state -> container.settingsRepository.savePinLockoutState(state) },
-                                onVerifyPin = { pin -> container.settingsRepository.verifyPin(pin) },
-                                onUnlocked = { isUnlocked = true },
-                            )
-                        } else {
-                            HentaiChanRootApp(
-                                windowWidthSizeClass = widthSizeClass,
-                                isPrivacyModeActive = false,
-                                onTogglePrivacyMode = {},
-                                onTriggerPrivacyShield = {},
-                                loadInitialTabName = { container.settingsRepository.loadLastMainTab() },
-                                onPersistTabName = { tabName -> container.settingsRepository.setLastMainTab(tabName) },
-                            )
+                    CompositionLocalProvider(LocalIndication provides DesktopInstantHoverIndication) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (isLocked) {
+                                AppLockOverlay(
+                                    privacySettings = privacySettings,
+                                    onLoadLockoutState = { container.settingsRepository.loadPinLockoutState() },
+                                    onSaveLockoutState = { state -> container.settingsRepository.savePinLockoutState(state) },
+                                    onVerifyPin = { pin -> container.settingsRepository.verifyPin(pin) },
+                                    onUnlocked = { isUnlocked = true },
+                                )
+                            } else {
+                                HentaiChanRootApp(
+                                    windowWidthSizeClass = widthSizeClass,
+                                    isPrivacyModeActive = false,
+                                    onTogglePrivacyMode = {},
+                                    onTriggerPrivacyShield = {},
+                                    loadInitialTabName = { container.settingsRepository.loadLastMainTab() },
+                                    onPersistTabName = { tabName -> container.settingsRepository.setLastMainTab(tabName) },
+                                )
 
-                            availableUpdate?.let { update ->
-                                AppUpdateDialog(
-                                    update = update,
-                                    installState = updateInstallState,
-                                    installerLabel = container.updateInstaller.installerLabel,
-                                    onDownloadAndInstall = { startUpdateDownload(update) },
-                                    onOpenInstallPermission = {},
-                                    onLaunchDownloaded = { file ->
-                                        container.appUpdateChecker.launchDownloadedInstaller(file)
-                                    },
-                                    onOpenReleaseNotes = {
-                                        if (UpdateFeedParser.isSafeHttpsUrl(update.release.releasePageUrl)) {
-                                            environment.openExternalUrl(update.release.releasePageUrl)
-                                        }
-                                    },
-                                    onSkip = {
-                                        appScope.launch {
-                                            container.appUpdateChecker.skipVersion(update.release.versionName)
-                                        }
-                                    },
-                                    onDismiss = { container.appUpdateChecker.dismissPrompt() },
+                                availableUpdate?.let { update ->
+                                    AppUpdateDialog(
+                                        update = update,
+                                        installState = updateInstallState,
+                                        installerLabel = container.updateInstaller.installerLabel,
+                                        onDownloadAndInstall = { startUpdateDownload(update) },
+                                        onOpenInstallPermission = {},
+                                        onLaunchDownloaded = { file ->
+                                            container.appUpdateChecker.launchDownloadedInstaller(file)
+                                        },
+                                        onOpenReleaseNotes = {
+                                            if (UpdateFeedParser.isSafeHttpsUrl(update.release.releasePageUrl)) {
+                                                environment.openExternalUrl(update.release.releasePageUrl)
+                                            }
+                                        },
+                                        onSkip = {
+                                            appScope.launch {
+                                                container.appUpdateChecker.skipVersion(update.release.versionName)
+                                            }
+                                        },
+                                        onDismiss = { container.appUpdateChecker.dismissPrompt() },
+                                    )
+                                }
+                            }
+
+                            if (showShortcutHelp) {
+                                ShortcutHelpDialog(
+                                    isMacOs = environment.isMacOs,
+                                    onDismiss = { showShortcutHelp = false },
                                 )
                             }
-                        }
 
-                        if (showShortcutHelp) {
-                            ShortcutHelpDialog(
-                                isMacOs = environment.isMacOs,
-                                onDismiss = { showShortcutHelp = false },
-                            )
-                        }
+                            if (showIntegratedMacTitleBar) {
+                                NativeWindowDragArea(
+                                    window = window,
+                                    isMacOs = true,
+                                    isWindows = false,
+                                    onDoubleClick = { MacOsWindowDragBridge.performZoom(window) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = MAC_TRAFFIC_LIGHTS_CLEARANCE)
+                                        .height(MAC_TITLE_BAR_HEIGHT)
+                                        .align(Alignment.TopStart),
+                                )
+                            }
 
-                        if (showIntegratedMacTitleBar) {
-                            WindowDraggableArea(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(MAC_TITLE_BAR_HEIGHT)
-                                    .align(Alignment.TopStart),
-                            )
-                        }
+                            if (showIntegratedWindowsTitleBar) {
+                                WindowsUnifiedTitleBar(
+                                    windowIcon = windowIcon,
+                                    isMaximized = windowState.placement == WindowPlacement.Maximized,
+                                    isDarkTheme = effectiveDarkTheme,
+                                    forceLightContent = isViewerActive && !isLocked,
+                                    isLocked = isLocked,
+                                    onMinimize = { windowState.isMinimized = true },
+                                    onToggleMaximize = ::toggleWindowsMaximize,
+                                    onClose = ::closeApplication,
+                                    onShortcut = { handleShortcut(it) },
+                                    onToggleDarkLightTheme = ::toggleDarkLightTheme,
+                                    onCheckUpdates = {
+                                        appScope.launch { container.appUpdateChecker.checkForUpdate(manual = true) }
+                                    },
+                                    modifier = Modifier.align(Alignment.TopStart),
+                                )
+                            }
 
-                        if (showIntegratedWindowsTitleBar) {
-                            WindowsUnifiedTitleBar(
-                                windowIcon = windowIcon,
-                                isMaximized = windowState.placement == WindowPlacement.Maximized,
-                                isDarkTheme = effectiveDarkTheme,
-                                forceLightContent = isViewerActive && !isLocked,
-                                isLocked = isLocked,
-                                onMinimize = { windowState.isMinimized = true },
-                                onToggleMaximize = ::toggleWindowsMaximize,
-                                onClose = ::closeApplication,
-                                onShortcut = { handleShortcut(it) },
-                                onToggleDarkLightTheme = ::toggleDarkLightTheme,
-                                onCheckUpdates = {
-                                    appScope.launch { container.appUpdateChecker.checkForUpdate(manual = true) }
-                                },
-                                modifier = Modifier.align(Alignment.TopStart),
-                            )
-                        }
-
-                        if (environment.isWindows && windowState.placement == WindowPlacement.Floating) {
-                            WindowsFloatingBorderAndResizeHandles(
-                                window = window,
-                                minWidthPx = MIN_WIDTH_PX,
-                                minHeightPx = MIN_HEIGHT_PX,
-                            )
+                            if (environment.isWindows && windowState.placement == WindowPlacement.Floating) {
+                                WindowsFloatingBorderAndResizeHandles(
+                                    window = window,
+                                    minWidthPx = MIN_WIDTH_PX,
+                                    minHeightPx = MIN_HEIGHT_PX,
+                                )
+                            }
                         }
                     }
                 }

@@ -13,6 +13,7 @@ import com.hentaichan.app.platform.ExternalImportWorkState
 import com.hentaichan.app.platform.PlatformEnvironment
 import com.hentaichan.app.platform.PlatformFileRef
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -28,6 +29,7 @@ class OfflineStorageManager(
     private val modelManager: LocalModelManager,
 ) {
     val externalImportState: StateFlow<ExternalImportWorkState> = workScheduler.externalImportState
+    val preTranslateNotices: SharedFlow<String> = workScheduler.preTranslateNotices
 
     fun offlineRootDir(): File {
         val dir = File(environment.appFilesDir, OFFLINE_DIR_NAME)

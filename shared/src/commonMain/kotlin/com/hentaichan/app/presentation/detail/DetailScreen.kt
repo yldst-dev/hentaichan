@@ -127,6 +127,7 @@ import com.hentaichan.app.presentation.common.namespaceContainerColor
 import com.hentaichan.app.presentation.common.namespaceContentColor
 import com.hentaichan.app.presentation.common.namespaceKoreanLabel
 import com.hentaichan.app.presentation.theme.ExpressiveShapeTokens
+import com.hentaichan.app.presentation.translation.TranslationSetupModalHost
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -137,7 +138,13 @@ fun DetailScreen(
     onNavigateToExplore: () -> Unit,
     galleryIdOverride: Long? = null,
     isEmbeddedPane: Boolean = false,
-    viewModel: DetailViewModel = appViewModel(key = galleryIdOverride?.let { "detail_$it" }) { c, h -> c.createDetailViewModel(h) },
+    viewModel: DetailViewModel = appViewModel(
+        key = when {
+            isEmbeddedPane -> "detail_embedded"
+            galleryIdOverride != null -> "detail_$galleryIdOverride"
+            else -> null
+        },
+    ) { c, h -> c.createDetailViewModel(h) },
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -173,12 +180,18 @@ fun DetailScreen(
         }
     }
 
+    val offlineStorageManager = LocalAppContainer.current.offlineStorageManager
     LaunchedEffect(Unit) {
         viewModel.effects.collect { effect ->
             when (effect) {
                 DetailEffect.NavigateToExplore -> onNavigateToExplore()
                 is DetailEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
+        }
+    }
+    LaunchedEffect(offlineStorageManager) {
+        offlineStorageManager.preTranslateNotices.collect { notice ->
+            snackbarHostState.showSnackbar(notice)
         }
     }
 
@@ -373,6 +386,14 @@ fun DetailScreen(
             onToggleFolder = { viewModel.onIntent(DetailIntent.ToggleFolderBookmark(it)) },
             onCreateFolder = { viewModel.onIntent(DetailIntent.CreateFolderAndBookmark(it)) },
             onBookmarkTargetTag = { viewModel.onIntent(DetailIntent.BookmarkTargetTag(it)) },
+        )
+    }
+
+    if (uiState.isTranslationSetupOpen) {
+        TranslationSetupModalHost(
+            errorBannerMessage = uiState.translationSetupErrorMessage,
+            onReady = { viewModel.onIntent(DetailIntent.OnTranslationSetupReady) },
+            onDismiss = { viewModel.onIntent(DetailIntent.DismissTranslationSetup) },
         )
     }
 }
@@ -847,6 +868,7 @@ private fun DetailPagePreviewSection(
                     val req = remember(platformContext, page.thumbnail.url, disableDiskCache) {
                         ImageRequest.Builder(platformContext)
                             .data(page.thumbnail.url)
+                            .size(Size(240, 340))
                             .precision(Precision.INEXACT)
                             .apply { if (disableDiskCache) diskCachePolicy(CachePolicy.DISABLED) }
                             .build()
@@ -894,6 +916,7 @@ private fun DetailPagePreviewSection(
                             val req = remember(platformContext, page.thumbnail.url, disableDiskCache) {
                                 ImageRequest.Builder(platformContext)
                                     .data(page.thumbnail.url)
+                                    .size(Size(240, 340))
                                     .precision(Precision.INEXACT)
                                     .apply { if (disableDiskCache) diskCachePolicy(CachePolicy.DISABLED) }
                                     .build()

@@ -1,5 +1,7 @@
 package com.hentaichan.app.presentation.viewer
 
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -10,8 +12,21 @@ enum class VolumeKeyEvent {
 }
 
 class VolumeKeyDispatcher() {
-    @Volatile
-    var isViewerActive: Boolean = false
+    private val viewerActiveCount = AtomicInteger(0)
+
+    var isViewerActive: Boolean
+        get() = viewerActiveCount.get() > 0
+        set(value) {
+            viewerActiveCount.set(if (value) 1 else 0)
+        }
+
+    fun enterViewer() {
+        viewerActiveCount.incrementAndGet()
+    }
+
+    fun exitViewer() {
+        viewerActiveCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+    }
 
     @Volatile
     var isVolumeNavigationEnabled: Boolean = true
@@ -19,7 +34,10 @@ class VolumeKeyDispatcher() {
     @Volatile
     var invertVolumeKeys: Boolean = false
 
-    private val _events = MutableSharedFlow<VolumeKeyEvent>(extraBufferCapacity = 8)
+    private val _events = MutableSharedFlow<VolumeKeyEvent>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<VolumeKeyEvent> = _events.asSharedFlow()
 
     fun shouldIntercept(): Boolean = isViewerActive && isVolumeNavigationEnabled
